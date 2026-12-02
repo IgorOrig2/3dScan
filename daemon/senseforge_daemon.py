@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
 """
-SenseForge capture daemon — brings the 3D Systems Sense 2 (Intel SR300 module)
-to the SenseForge web/PWA app on Windows 10/11 and Ubuntu.
+SenseForge experimental capture daemon for Windows 10/11.
 
-    python3 daemon/senseforge_daemon.py                 # auto-detect backend
-    python3 daemon/senseforge_daemon.py --backend realsense --color
-    python3 daemon/senseforge_daemon.py --backend v4l2 --device /dev/video2
-    python3 daemon/senseforge_daemon.py --synthetic     # no scanner needed (tests the app end to end)
-    python3 daemon/senseforge_daemon.py --replay scan.raw --width 320 --height 240
-    python3 daemon/senseforge_daemon.py --port 8765 --host 0.0.0.0   # LAN access from the Android tablet
+    python daemon/senseforge_daemon.py --backend realsense
+    python daemon/senseforge_daemon.py --synthetic
+    python daemon/senseforge_daemon.py --backend replay --replay scan.raw
 
-The app connects through the Vite dev proxy (/daemon -> 127.0.0.1:8765) or
-directly (?daemon=http://<pc>:8765). Nothing leaves the machine: no cloud.
+Physical Sense 2 compatibility with pyrealsense2 is not yet verified.
 
 Wire protocol (little-endian), mirrored by src/core/scanner.ts:
   HTTP  GET /api/devices        -> DeviceInfo[] JSON
@@ -33,16 +28,7 @@ Wire protocol (little-endian), mirrored by src/core/scanner.ts:
                                      u16[width*height] depth     (0.25 mm units, 0 = invalid)
                                      u8[width*height*3] RGB      (optional)
 
-Capture backends (first available wins unless --backend is given):
-  realsense  pyrealsense2 / librealsense2. The Sense 2 is an Intel SR300 and
-             is enumerated by the Intel RealSense SDK 2 driver stack. This is the
-             recommended path on Windows 10/11 (install Intel.RealSense.SDK via
-             winget, then `pip install pyrealsense2`) and on Ubuntu
-             (apt install librealsense2-utils librealsense2-dev; pip install pyrealsense2).
-  v4l2       Ubuntu only, pure stdlib (fcntl/ioctl mmap streaming). Works for
-             16-bit depth formats (Z16 / Y16 / GREY16) exposed by a patched
-             uvcvideo; experimental for the SR300 proprietary layout.
-  synthetic  procedural moving surface; replay: raw u16 depth dump.
+Capture backends: realsense (experimental), synthetic, replay.
 """
 
 from __future__ import annotations
@@ -166,7 +152,7 @@ class Backend:
 
 class SyntheticBackend(Backend):
     """Procedural scene: a sphere sweeping across a sloped plane. For testing
-    the daemon, the proxy, the app and the tablet link without hardware."""
+    the daemon, proxy and app without hardware."""
 
     name = "synthetic"
 
@@ -270,9 +256,7 @@ class RealSenseBackend(Backend):
             import pyrealsense2 as rs  # type: ignore
         except ImportError as e:
             raise DaemonError(
-                "pyrealsense2 is not installed. Ubuntu: sudo apt install librealsense2-utils "
-                "librealsense2-dev && pip install pyrealsense2. Windows: install the Intel RealSense SDK 2 "
-                "(winget install Intel.Intel.RealSense.SDK) then pip install pyrealsense2."
+                "pyrealsense2 is not installed. On Windows install a compatible pyrealsense2 and numpy in the SenseForge Python environment."
             ) from e
         self.rs = rs
         self.pipe = rs.pipeline()
@@ -357,170 +341,6 @@ class RealSenseBackend(Backend):
     def describe(self) -> dict[str, Any]:
         d = super().describe()
         d.update(self.device_info)
-        return d
-
-
-class V4L2Backend(Backend):
-    """Ubuntu fallback with no dependencies: mmap streaming of a 16-bit depth
-    format. Works with Z16 / Y16 / GREY16 nodes (RealSense-patched uvcvideo).
-    Intrinsics are not delivered by V4L2; supply --fx/--fy/--cx/--cy or accept
-    the SR300 default."""
-
-    name = "v4l2"
-
-    # linux/videodev2.h constants (64-bit)
-    VIDIOC_QUERYCAP = 0x80685600
-    VIDIOC_ENUM_FMT = 0xC0405602
-    VIDIOC_S_FMT = 0xC0D05605
-    VIDIOC_G_FMT = 0xC0D05604
-    VIDIOC_REQBUFS = 0xC0145608
-    # ioctl numbers and struct offsets below are for 64-bit Linux (verified
-    # against linux/videodev2.h: v4l2_capability 104 B, v4l2_fmtdesc 64 B,
-    # v4l2_format 208 B, v4l2_requestbuffers 20 B, v4l2_buffer 88 B)
-    VIDIOC_QUERYBUF = 0xC0585609
-    VIDIOC_QBUF = 0xC058560F
-    VIDIOC_DQBUF = 0xC0585611
-    VIDIOC_STREAMON = 0x40045612
-    VIDIOC_STREAMOFF = 0x40045613
-    V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
-    V4L2_MEMORY_MMAP = 1
-    # 16-bit depth formats we can decode. The SR300's proprietary INZ/INZI
-    # layout (stock uvcvideo) is NOT decodable here: use the realsense backend.
-    KNOWN_16BIT = {b"Z16 ", b"Y16 "}
-
-    def __init__(self, width: int, height: int, fps: int, color: bool, device: str,
-                 intr: Optional[Intrinsics]) -> None:
-        super().__init__(width, height, fps, color)
-        self.device = device
-        self.intrinsics = intr or Intrinsics(width * 1.1, height * 1.1, (width - 1) / 2, (height - 1) / 2)
-        self.fd = -1
-        self.bufs: list[memoryview] = []
-        self.fmt_fourcc = b""
-        self.cap: dict[str, Any] = {}
-
-    # -- ioctl plumbing ---------------------------------------------------
-    def _ioctl(self, req: int, arg: bytearray) -> None:
-        import fcntl
-        fcntl.ioctl(self.fd, req, arg, True)
-
-    def open(self) -> None:
-        if not sys.platform.startswith("linux"):
-            raise DaemonError("v4l2 backend is Linux only")
-        if not os.path.exists(self.device):
-            raise DaemonError(f"{self.device} does not exist")
-        self.fd = os.open(self.device, os.O_RDWR | os.O_NONBLOCK)
-        cap = bytearray(104)
-        self._ioctl(self.VIDIOC_QUERYCAP, cap)
-        driver = bytes(cap[0:16]).split(b"\0")[0].decode(errors="replace")
-        card = bytes(cap[16:48]).split(b"\0")[0].decode(errors="replace")
-        caps = struct.unpack_from("<I", cap, 88)[0] if struct.unpack_from("<I", cap, 84)[0] & 0x80000000 else struct.unpack_from("<I", cap, 84)[0]
-        self.cap = {"driver": driver, "card": card, "caps": hex(caps)}
-        if not (caps & 0x00000001):  # V4L2_CAP_VIDEO_CAPTURE
-            raise DaemonError(f"{self.device} is not a capture device ({card})")
-        # enumerate formats, pick a 16-bit one
-        chosen = None
-        seen = []
-        for idx in range(32):
-            fmtdesc = bytearray(64)
-            struct.pack_into("<II", fmtdesc, 0, idx, 1)  # index, type
-            try:
-                self._ioctl(self.VIDIOC_ENUM_FMT, fmtdesc)
-            except OSError:
-                break
-            fourcc = bytes(fmtdesc[44:48])
-            seen.append(fourcc.decode("latin-1"))
-            if fourcc in self.KNOWN_16BIT and chosen is None:
-                chosen = fourcc
-        if chosen is None:
-            raise DaemonError(f"{card} exposes no decodable 16-bit depth format (has: {seen}). "
-                              "The SR300 needs librealsense (realsense backend) or a patched uvcvideo.")
-        self.fmt_fourcc = chosen
-        fmt = bytearray(208)
-        struct.pack_into("<I", fmt, 0, 1)                 # type = VIDEO_CAPTURE
-        struct.pack_into("<II", fmt, 8, self.width, self.height)
-        struct.pack_into("<I", fmt, 16, struct.unpack("<I", chosen)[0])
-        self._ioctl(self.VIDIOC_S_FMT, fmt)
-        self.width, self.height = struct.unpack_from("<II", fmt, 8)
-        self.bytesperline, self.sizeimage = struct.unpack_from("<II", fmt, 24)
-        req = bytearray(20)
-        struct.pack_into("<III", req, 0, 4, 1, 1)         # count=4, type, memory=mmap
-        self._ioctl(self.VIDIOC_REQBUFS, req)
-        count = struct.unpack_from("<I", req, 0)[0]
-        if count == 0:
-            raise DaemonError(f"{self.device}: driver granted no mmap buffers")
-        for i in range(count):
-            qb = bytearray(88)
-            struct.pack_into("<II", qb, 0, i, 1)
-            self._ioctl(self.VIDIOC_QUERYBUF, qb)
-            offset = struct.unpack_from("<I", qb, 64)[0]
-            length = struct.unpack_from("<I", qb, 72)[0]
-            import mmap
-            mm = mmap.mmap(self.fd, length, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=offset)
-            self.bufs.append(mm)
-            self._enqueue(i)
-        on = bytearray(4)
-        struct.pack_into("<I", on, 0, 1)
-        self._ioctl(self.VIDIOC_STREAMON, on)
-        log(f"V4L2: {self.device} {self.cap['card']} format={chosen} {self.width}x{self.height} "
-            f"stride={self.bytesperline} buffers={count}")
-
-    def _enqueue(self, idx: int) -> None:
-        qb = bytearray(88)
-        struct.pack_into("<II", qb, 0, idx, 1)
-        self._ioctl(self.VIDIOC_QBUF, qb)
-
-    def read(self) -> Optional[Frame]:
-        if self.fd < 0:
-            return None
-        import select
-        r, _, _ = select.select([self.fd], [], [], 1.0)
-        if not r:
-            return None
-        qb = bytearray(88)
-        struct.pack_into("<I", qb, 4, 1)  # type
-        try:
-            self._ioctl(self.VIDIOC_DQBUF, qb)
-        except OSError:
-            return None
-        idx = struct.unpack_from("<I", qb, 0)[0]
-        used = struct.unpack_from("<I", qb, 8)[0]
-        buf = self.bufs[idx]
-        data = bytes(buf[:min(used, self.sizeimage)])
-        self._enqueue(idx)
-        if self.bytesperline != self.width * 2:
-            # strip padding: keep only the pixel bytes of each line
-            rows = [data[r * self.bytesperline: r * self.bytesperline + self.width * 2] for r in range(self.height)]
-            data = b"".join(rows)
-        # Z16 from RealSense-patched kernels is in millimetres
-        raw = scale_u16_mm(data, shift=2)
-        try:
-            import numpy as np  # type: ignore
-            depth = np.frombuffer(raw, dtype="<u2").astype(np.float32) * DEPTH_UNIT_M
-        except ImportError:
-            from array import array
-            a = array("H"); a.frombytes(raw)
-            depth = [v * DEPTH_UNIT_M for v in a]
-        return Frame(depth, None, self.intrinsics)
-
-    def close(self) -> None:
-        if self.fd >= 0:
-            try:
-                off = bytearray(4)
-                struct.pack_into("<I", off, 0, 1)
-                self._ioctl(self.VIDIOC_STREAMOFF, off)
-            except Exception:
-                pass
-            for b in self.bufs:
-                try:
-                    b.close()
-                except Exception:
-                    pass
-            os.close(self.fd)
-            self.fd = -1
-
-    def describe(self) -> dict[str, Any]:
-        d = super().describe()
-        d.update(self.cap)
         return d
 
 
@@ -920,7 +740,9 @@ class HTTPServer:
 
     def devices(self) -> list[dict[str, Any]]:
         be = self.capture.backend
-        info = be.describe() if be else {}
+        if be is None:
+            return []
+        info = be.describe()
         return [{
             "id": f"{info.get('backend', 'none')}:{info.get('serial', info.get('card', '0'))}",
             "name": f"Sense 2 · {info.get('name', info.get('card', info.get('backend', 'daemon')))}",
@@ -966,21 +788,9 @@ code{{background:#0f1a28;padding:2px 6px;border-radius:4px}}</style></head><body
 # ----------------------------------------------------------------------------
 
 def list_usb_devices() -> list[dict[str, str]]:
-    """USB ids without third-party libs: sysfs on Linux, PowerShell on Windows."""
+    """USB ids without third-party libs: PowerShell on Windows."""
     out: list[dict[str, str]] = []
-    if sys.platform.startswith("linux") and os.path.isdir("/sys/bus/usb/devices"):
-        for name in sorted(os.listdir("/sys/bus/usb/devices")):
-            base = os.path.join("/sys/bus/usb/devices", name)
-            if not os.path.isfile(os.path.join(base, "idVendor")):
-                continue
-            def rd(f: str) -> str:
-                try:
-                    return open(os.path.join(base, f)).read().strip()
-                except OSError:
-                    return ""
-            out.append({"vid": rd("idVendor"), "pid": rd("idProduct"), "manufacturer": rd("manufacturer"),
-                        "product": rd("product"), "serial": rd("serial"), "bus": name})
-    elif sys.platform.startswith("win"):
+    if sys.platform.startswith("win"):
         try:
             import subprocess
             ps = ("Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\VID_*' } | "
@@ -1015,31 +825,6 @@ def probe() -> int:
             line += f"   <-- {tag}"
             found = True
         print(line)
-    if sys.platform.startswith("linux"):
-        print("\nVideo capture nodes:")
-        import glob
-        for node in sorted(glob.glob("/dev/video*")):
-            try:
-                be = V4L2Backend(320, 240, 15, False, node, None)
-                fd = os.open(node, os.O_RDWR)
-                be.fd = fd
-                cap = bytearray(104)
-                be._ioctl(V4L2Backend.VIDIOC_QUERYCAP, cap)
-                card = bytes(cap[16:48]).split(b"\0")[0].decode(errors="replace")
-                caps = struct.unpack_from("<I", cap, 88)[0] if struct.unpack_from("<I", cap, 84)[0] & 0x80000000 else struct.unpack_from("<I", cap, 84)[0]
-                fmts = []
-                for idx in range(16):
-                    fmtdesc = bytearray(64)
-                    struct.pack_into("<II", fmtdesc, 0, idx, 1)
-                    try:
-                        be._ioctl(V4L2Backend.VIDIOC_ENUM_FMT, fmtdesc)
-                    except OSError:
-                        break
-                    fmts.append(bytes(fmtdesc[44:48]).decode("latin-1"))
-                os.close(fd)
-                print(f"  {node:<14} {card:<40} capture={'yes' if caps & 1 else 'no '} formats={' '.join(fmts)}")
-            except Exception as e:
-                print(f"  {node:<14} ({e})")
     print()
     try:
         import pyrealsense2 as rs  # type: ignore
@@ -1053,7 +838,7 @@ def probe() -> int:
         print("librealsense2 (pyrealsense2): not installed -> the 'realsense' backend is unavailable")
     if not found:
         print("\nNo SR300-class device detected. Check the USB 3 cable (blue port, original 2 m cable), "
-              "try `lsusb -t` to confirm a 5000M connection, and that the device is powered.")
+              "check the USB connection and that the device is powered.")
     return 0 if found else 1
 
 
@@ -1063,11 +848,7 @@ def probe() -> int:
 
 def make_backend(args: argparse.Namespace, width: int, height: int, fps: int) -> Backend:
     want = args.backend or "auto"
-    intr: Optional[Intrinsics] = None
-    if args.fx and args.fy:
-        intr = Intrinsics(args.fx, args.fy, args.cx if args.cx is not None else (width - 1) / 2,
-                          args.cy if args.cy is not None else (height - 1) / 2)
-    order = ["realsense", "v4l2"] if want == "auto" else [want]
+    order = ["realsense"] if want == "auto" else [want]
     errors: list[str] = []
     for name in order:
         try:
@@ -1079,44 +860,11 @@ def make_backend(args: argparse.Namespace, width: int, height: int, fps: int) ->
                 return ReplayBackend(width, height, fps, args.color, args.replay)
             if name == "realsense":
                 return RealSenseBackend(width, height, fps, args.color, args.serial)
-            if name == "v4l2":
-                dev = args.device
-                if not dev:
-                    dev = find_v4l2_depth_node() or "/dev/video0"
-                return V4L2Backend(width, height, fps, args.color, dev, intr)
             raise DaemonError(f"unknown backend {name!r}")
         except DaemonError as e:
             errors.append(f"{name}: {e}")
             continue
     raise DaemonError("; ".join(errors) or "no backend available")
-
-
-def find_v4l2_depth_node() -> Optional[str]:
-    import glob
-    for node in sorted(glob.glob("/dev/video*")):
-        try:
-            be = V4L2Backend(320, 240, 15, False, node, None)
-            be.fd = os.open(node, os.O_RDWR)
-            cap = bytearray(104)
-            be._ioctl(V4L2Backend.VIDIOC_QUERYCAP, cap)
-            caps = struct.unpack_from("<I", cap, 88)[0] if struct.unpack_from("<I", cap, 84)[0] & 0x80000000 else struct.unpack_from("<I", cap, 84)[0]
-            os.close(be.fd)
-            if not (caps & 1):
-                continue
-            for idx in range(16):
-                fmtdesc = bytearray(64)
-                struct.pack_into("<II", fmtdesc, 0, idx, 1)
-                try:
-                    be.fd = os.open(node, os.O_RDWR)
-                    be._ioctl(V4L2Backend.VIDIOC_ENUM_FMT, fmtdesc)
-                    os.close(be.fd)
-                except OSError:
-                    break
-                if bytes(fmtdesc[44:48]) in V4L2Backend.KNOWN_16BIT:
-                    return node
-        except OSError:
-            continue
-    return None
 
 
 ARGS: argparse.Namespace  # set in main(); used by Capture.restart
@@ -1125,18 +873,15 @@ ARGS: argparse.Namespace  # set in main(); used by Capture.restart
 def main() -> int:
     global ARGS
     ap = argparse.ArgumentParser(description="SenseForge capture daemon for the 3D Systems Sense 2")
-    ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to accept connections from the tablet over LAN")
+    ap.add_argument("--host", default="127.0.0.1", help="bind address (localhost by default)")
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--backend", choices=["auto", "realsense", "v4l2", "synthetic", "replay"], default="auto")
-    ap.add_argument("--device", help="v4l2: video node, e.g. /dev/video2")
+    ap.add_argument("--backend", choices=["auto", "realsense", "synthetic", "replay"], default="auto")
     ap.add_argument("--serial", help="realsense: device serial number")
     ap.add_argument("--width", type=int, default=320)
     ap.add_argument("--height", type=int, default=240)
     ap.add_argument("--fps", type=int, default=15)
     ap.add_argument("--color", action="store_true", help="also stream RGB (aligned to depth)")
     ap.add_argument("--replay", help="replay: raw u16 depth dump (little-endian, mm)")
-    ap.add_argument("--fx", type=float); ap.add_argument("--fy", type=float)
-    ap.add_argument("--cx", type=float); ap.add_argument("--cy", type=float)
     ap.add_argument("--synthetic", action="store_true", help="shorthand for --backend synthetic")
     ap.add_argument("--probe", action="store_true", help="list USB / video / RealSense devices and exit")
     ap.add_argument("--no-start", action="store_true", help="serve but do not open the device until a client asks")

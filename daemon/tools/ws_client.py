@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Minimal SenseForge daemon client (stdlib only) — a quick way to check that the
-daemon streams frames, from this PC or from another machine / the tablet:
+daemon streams frames, from this PC:
 
     python3 daemon/tools/ws_client.py                       # 127.0.0.1:8765, 10 frames
     python3 daemon/tools/ws_client.py --url ws://192.168.1.20:8765/ws --frames 30 --size 640x480 --fps 30
