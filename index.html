@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#05070c" />
+    <meta name="description" content="SenseForge — открытая студия 3D-сканирования для 3D Systems Sense 2. Windows 10/11, Ubuntu, Android." />
+    <link rel="icon" href="/icons/icon-512.png" />
+    <link rel="apple-touch-icon" href="/icons/icon-512.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>SenseForge — студия 3D-сканирования</title>
+  </head>
+  <body>
+    <div id="splash">
+      <div class="splash-mark">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <defs>
+            <linearGradient id="sg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#22d3ee" />
+              <stop offset="100%" stop-color="#a78bfa" />
+            </linearGradient>
+          </defs>
+          <circle cx="32" cy="32" r="29" fill="none" stroke="url(#sg)" stroke-width="1.5" opacity=".45" />
+          <circle cx="32" cy="32" r="20" fill="none" stroke="url(#sg)" stroke-width="1" opacity=".3" stroke-dasharray="3 5" />
+          <path d="M32 12 L46 22 L46 40 L32 52 L18 40 L18 22 Z" fill="none" stroke="url(#sg)" stroke-width="2" />
+          <path d="M32 24 L39 28 L39 36 L32 41 L25 36 L25 28 Z" fill="url(#sg)" opacity=".85" />
+        </svg>
+      </div>
+      <div class="splash-title">SenseForge</div>
+      <div class="splash-sub">инициализация студии сканирования…</div>
+      <div class="splash-bar"><i></i></div>
+    </div>
+
+    <div id="app" class="app" aria-hidden="true">
+      <!-- ============ TOP BAR ============ -->
+      <header class="topbar">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+            <path d="M32 12 L46 22 L46 40 L32 52 L18 40 L18 22 Z" fill="none" stroke="currentColor" stroke-width="2.5" />
+            <path d="M32 24 L39 28 L39 36 L32 41 L25 36 L25 28 Z" fill="currentColor" opacity=".9" />
+          </svg>
+          <div class="brand-text">
+            <b>SenseForge</b>
+            <span>studio · v1.0</span>
+          </div>
+        </div>
+
+        <div class="project">
+          <input id="projectName" class="project-name" value="Без названия" spellcheck="false" aria-label="Имя проекта" />
+          <span class="project-sep">/</span>
+          <span id="projectStage" class="project-stage">пустая сцена</span>
+        </div>
+
+        <div class="topstats">
+          <div class="pill" id="pillDevice" data-state="off">
+            <i class="dot"></i><span id="pillDeviceText">нет устройства</span>
+          </div>
+          <div class="pill mono" id="pillFps" title="Кадров в секунду">— fps</div>
+          <div class="pill mono" id="pillTris" title="Треугольников в сцене">0 △</div>
+          <div class="pill mono hide-sm" id="pillMem" title="Память геометрии">0 KB</div>
+          <button class="icon-btn" id="btnTheme" title="Переключить акцент" aria-label="Акцент">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- ============ RAIL ============ -->
+      <nav class="rail" id="rail">
+        <button class="rail-btn is-active" data-mode="scan" title="Сканирование">
+          <svg viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M3 12h18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Скан</span>
+        </button>
+        <button class="rail-btn" data-mode="mesh" title="Сетка и материалы">
+          <svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m3 14 9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M3 8v6M21 8v6M12 13v6" stroke="currentColor" stroke-width="1.7"/></svg>
+          <span>Сетка</span>
+        </button>
+        <button class="rail-btn" data-mode="repair" title="Ремонт и обрезка">
+          <svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0 5 5L21 21l-9.7-1.3a4 4 0 0 0-5-5L3 5l9.7 1.3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="9" cy="9" r="1.4" fill="currentColor"/></svg>
+          <span>Ремонт</span>
+        </button>
+        <button class="rail-btn" data-mode="align" title="Совмещение фрагментов">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="15" cy="15" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7" opacity=".6"/></svg>
+          <span>Совмещение</span>
+        </button>
+        <button class="rail-btn" data-mode="export" title="Экспорт">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="m7 11 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span>Экспорт</span>
+        </button>
+        <button class="rail-btn" data-mode="settings" title="Настройки">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Ещё</span>
+        </button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn rail-btn-ghost" id="btnHelp" title="Справка и горячие клавиши">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 9.2a2.6 2.6 0 1 1 3.6 2.4c-.8.4-1.1 1-1.1 1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="17" r="1" fill="currentColor"/></svg>
+        </button>
+      </nav>
+
+      <!-- ============ STAGE ============ -->
+      <main class="stage" id="stage">
+        <canvas id="gl"></canvas>
+
+        <div class="stage-glow" aria-hidden="true"></div>
+
+        <div class="hud hud-tl">
+          <div class="hud-card">
+            <span class="hud-label">Сцена</span>
+            <span class="hud-value" id="hudObjects">пусто</span>
+          </div>
+          <div class="hud-card" id="hudScanCard">
+            <span class="hud-label">Кадров</span>
+            <span class="hud-value mono" id="hudFrames">0</span>
+          </div>
+          <div class="hud-card">
+            <span class="hud-label">Покрытие</span>
+            <span class="hud-value mono" id="hudCoverage">0%</span>
+          </div>
+        </div>
+
+        <div class="hud hud-tr">
+          <canvas id="coverageGlobe" width="112" height="112" title="Карта покрытия"></canvas>
+        </div>
+
+        <!-- live scan preview -->
+        <div class="scan-preview" id="scanPreview">
+          <div class="preview-pane">
+            <span class="preview-tag">DEPTH</span>
+            <canvas id="depthPreview" width="240" height="180"></canvas>
+          </div>
+          <div class="preview-pane">
+            <span class="preview-tag">RGB</span>
+            <canvas id="colorPreview" width="240" height="180"></canvas>
+          </div>
+        </div>
+
+        <div class="scan-banner" id="scanBanner">
+          <div class="ring"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.5" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="2.5"/><circle id="ringArc" cx="18" cy="18" r="15.5" fill="none" stroke="var(--cyan)" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="97.4" stroke-dashoffset="97.4" transform="rotate(-90 18 18)"/></svg></div>
+          <div class="scan-banner-text">
+            <b id="scanBannerTitle">СКАНИРОВАНИЕ</b>
+            <span id="scanBannerSub">0.0° · 0 кадров</span>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btnPauseScan">Пауза</button>
+        </div>
+
+        <!-- viewport toolbar -->
+        <div class="vtoolbar">
+          <div class="seg" id="segPreset">
+            <button data-preset="clay" class="is-active" title="Студийная глина">Глина</button>
+            <button data-preset="chrome" title="Металл">Металл</button>
+            <button data-preset="normals" title="Нормали">Нормали</button>
+            <button data-preset="xray" title="Рентген">Рентген</button>
+            <button data-preset="wire" title="Каркас">Каркас</button>
+          </div>
+          <div class="vtool-group">
+            <button class="icon-btn" id="btnWire" title="Сетка поверх (W)">
+              <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </button>
+            <button class="icon-btn" id="btnFrame" title="Вписать в кадр (F)">
+              <svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </button>
+            <button class="icon-btn" id="btnSpin" title="Вращение (T)">
+              <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button class="icon-btn" id="btnMeasure" title="Линейка (M)">
+              <svg viewBox="0 0 24 24"><rect x="2.5" y="8.5" width="19" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6.5 8.5v3M10.5 8.5v2.4M14.5 8.5v3M18.5 8.5v2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+            <button class="icon-btn" id="btnShot" title="Снимок PNG">
+              <svg viewBox="0 0 24 24"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.2l1.4-2h7.8l1.4 2h2.2A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-9Z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="13" r="3.4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="drop-hint" id="dropHint">
+          <div class="drop-hint-inner">
+            <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <b>Перетащите файл</b>
+            <span>PLY · OBJ · STL — или начните сканирование слева</span>
+          </div>
+        </div>
+
+        <div class="measure-readout" id="measureReadout"></div>
+        <div class="measure-hint" id="measureHint">Кликните две точки на модели</div>
+      </main>
+
+      <!-- ============ INSPECTOR ============ -->
+      <aside class="inspector" id="inspector">
+
+        <!-- SCAN -->
+        <section class="panel is-active" data-panel="scan">
+          <header class="panel-head">
+            <h2>Сканирование</h2>
+            <p>Захват глубины с Sense 2, симулятора или файла.</p>
+          </header>
+
+          <div class="field">
+            <label>Источник</label>
+            <div class="seg seg-block" id="segSource">
+              <button data-source="simulator" class="is-active">Симулятор</button>
+              <button data-source="daemon">Sense 2</button>
+              <button data-source="import">Файл</button>
+            </div>
+          </div>
+
+          <div class="field" id="daemonField" hidden>
+            <label for="daemonUrl">Адрес демона захвата</label>
+            <div class="input-row">
+              <input id="daemonUrl" class="input mono" placeholder="ws://192.168.1.20:8765" spellcheck="false" />
+              <button class="btn btn-sm" id="btnConnect">Связать</button>
+            </div>
+            <p class="hint" id="daemonHint">Демон <code>daemon/senseforge_daemon.py</code> работает на ПК с Windows 10/11 или Ubuntu. Планшет может управлять им по Wi-Fi.</p>
+          </div>
+
+          <div class="field" id="importField" hidden>
+            <label>Импорт готового скана</label>
+            <button class="btn btn-wide" id="btnImport">Выбрать файл…</button>
+            <p class="hint">Поддерживаются PLY (ascii/binary), OBJ и STL. Перетаскивание работает из любого места окна.</p>
+          </div>
+
+          <div class="field">
+            <label>Режим захвата</label>
+            <div class="input-grid">
+              <select id="selResolution" class="input">
+                <option value="240x180">240 × 180 · 30 fps</option>
+                <option value="320x240" selected>320 × 240 · 30 fps</option>
+                <option value="640x480">640 × 480 · 15 fps</option>
+              </select>
+              <select id="selFps" class="input">
+                <option>10</option><option selected>15</option><option>24</option><option>30</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Симулятор</label>
+            <div class="switch-row">
+              <span>Вращение стола</span>
+              <button class="switch is-on" id="swRotate" role="switch" aria-checked="true"><i></i></button>
+            </div>
+            <div class="switch-row">
+              <span>Шум датчика</span>
+              <button class="switch is-on" id="swNoise" role="switch" aria-checked="true"><i></i></button>
+            </div>
+            <div class="switch-row">
+              <span>Потери на скользящих углах</span>
+              <button class="switch is-on" id="swDropout" role="switch" aria-checked="true"><i></i></button>
+            </div>
+            <div class="slider-row">
+              <span>Скорость</span>
+              <input type="range" id="rngSpeed" min="5" max="90" value="32" />
+              <b class="mono" id="rngSpeedVal">32°/с</b>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Рабочий объём фьюжна (TSDF)</label>
+            <div class="input-grid">
+              <select id="selTsdfRes" class="input">
+                <option value="96">96³ · быстро</option>
+                <option value="128" selected>128³ · баланс</option>
+                <option value="176">176³ · качество</option>
+              </select>
+              <select id="selTsdfSize" class="input">
+                <option value="0.6">0.6 м</option>
+                <option value="1.0" selected>1.0 м</option>
+                <option value="1.6">1.6 м</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Положение камеры · реальный сканер</label>
+            <select id="selTracking" class="input">
+              <option value="turntable" selected>Поворотный стол · известная скорость</option>
+              <option value="static">Объект неподвижен · усреднение кадров</option>
+              <option value="icp">Ручной сканер · ICP кадр-к-кадру (эксперимент)</option>
+            </select>
+            <div class="slider-row" id="rowTurntable">
+              <span>Скорость стола</span>
+              <input type="range" id="rngTurntable" min="-60" max="60" value="8" />
+              <b class="mono" id="rngTurntableVal">8°/с</b>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-primary btn-wide" id="btnStartScan">
+              <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>
+              Начать сканирование
+            </button>
+            <div class="btn-row">
+              <button class="btn" id="btnPause">Пауза</button>
+              <button class="btn btn-danger-ghost" id="btnStop">Стоп</button>
+            </div>
+          </div>
+
+          <div class="statgrid" id="scanStats">
+            <div><span>Кадров</span><b class="mono" data-k="frames">0</b></div>
+            <div><span>Точек</span><b class="mono" data-k="points">0</b></div>
+            <div><span>Ближ.</span><b class="mono" data-k="min">—</b></div>
+            <div><span>Дальн.</span><b class="mono" data-k="max">—</b></div>
+          </div>
+
+          <button class="btn btn-accent btn-wide" id="btnFinish" disabled>
+            <svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Собрать модель
+          </button>
+        </section>
+
+        <!-- MESH -->
+        <section class="panel" data-panel="mesh">
+          <header class="panel-head">
+            <h2>Сетка</h2>
+            <p>Статистика, материалы и полигональная обработка.</p>
+          </header>
+
+          <div class="statgrid" id="meshStats">
+            <div><span>Вершин</span><b class="mono" data-k="vertices">0</b></div>
+            <div><span>Треугольников</span><b class="mono" data-k="triangles">0</b></div>
+            <div><span>Размер</span><b class="mono" data-k="size">—</b></div>
+            <div><span>Компонентов</span><b class="mono" data-k="components">0</b></div>
+            <div><span>Граничных рёбер</span><b class="mono" data-k="boundary">0</b></div>
+            <div><span>Замкнута</span><b class="mono" data-k="watertight">—</b></div>
+          </div>
+
+          <div class="field">
+            <div class="slider-row">
+              <span>Сглаживание</span>
+              <input type="range" id="rngSmooth" min="0" max="12" value="4" />
+              <b class="mono" id="rngSmoothVal">4</b>
+            </div>
+            <div class="slider-row">
+              <span>Сила</span>
+              <input type="range" id="rngSmoothF" min="10" max="100" value="50" />
+              <b class="mono" id="rngSmoothFVal">0.5</b>
+            </div>
+            <button class="btn btn-wide" id="btnSmooth">Сгладить</button>
+          </div>
+
+          <div class="field">
+            <div class="slider-row">
+              <span>Упрощение до</span>
+              <input type="range" id="rngDecimate" min="5" max="100" value="50" />
+              <b class="mono" id="rngDecimateVal">50%</b>
+            </div>
+            <button class="btn btn-wide" id="btnDecimate">Упростить (QEM)</button>
+          </div>
+
+          <div class="field">
+            <label>Очистка</label>
+            <div class="btn-row">
+              <button class="btn" id="btnWeld">Сварить вершины</button>
+              <button class="btn" id="btnIslands">Убрать осколки</button>
+            </div>
+            <div class="btn-row">
+              <button class="btn" id="btnFill">Закрыть дыры</button>
+              <button class="btn" id="btnRecalcN">Пересчитать нормали</button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <div class="btn-row">
+              <button class="btn btn-ghost" id="btnUndo">↶ Отменить</button>
+              <button class="btn btn-ghost" id="btnRedo">↷ Повторить</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- REPAIR -->
+        <section class="panel" data-panel="repair">
+          <header class="panel-head">
+            <h2>Ремонт и обрезка</h2>
+            <p>Плоскостной разрез, выравнивание и подготовка к печати.</p>
+          </header>
+
+          <div class="field">
+            <label>Плоскость разреза</label>
+            <div class="seg seg-block" id="segAxis">
+              <button data-axis="x" class="is-active">X</button>
+              <button data-axis="y">Y</button>
+              <button data-axis="z">Z</button>
+            </div>
+            <div class="slider-row">
+              <span>Положение</span>
+              <input type="range" id="rngCut" min="0" max="100" value="50" />
+              <b class="mono" id="rngCutVal">0%</b>
+            </div>
+            <div class="switch-row">
+              <span>Оставить верхнюю часть</span>
+              <button class="switch is-on" id="swCutKeep" role="switch" aria-checked="true"><i></i></button>
+            </div>
+            <div class="switch-row">
+              <span>Закрыть срез крышкой</span>
+              <button class="switch is-on" id="swCutCap" role="switch" aria-checked="true"><i></i></button>
+            </div>
+            <button class="btn btn-wide" id="btnCut">Выполнить разрез</button>
+          </div>
+
+          <div class="field">
+            <label>Ориентация</label>
+            <div class="btn-row">
+              <button class="btn" id="btnToYUp">Камера → Y-вверх</button>
+              <button class="btn" id="btnGround">На плоскость</button>
+            </div>
+            <div class="btn-row">
+              <button class="btn" id="btnCenterXY">Центрировать XY</button>
+              <button class="btn" id="btnFlip">Инвертировать</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Масштаб и единицы</label>
+            <div class="input-grid">
+              <select id="selUnit" class="input">
+                <option value="1">мм</option>
+                <option value="10">см</option>
+                <option value="1000" selected>м → мм</option>
+              </select>
+              <button class="btn" id="btnScale">Применить</button>
+            </div>
+            <p class="hint">Сканы Sense 2 приходят в метрах. Для слайсеров обычно нужен миллиметр — множитель ×1000.</p>
+          </div>
+
+          <div class="field">
+            <label>Фильтр точек</label>
+            <div class="slider-row">
+              <span>Выбросы, σ</span>
+              <input type="range" id="rngOutlier" min="5" max="40" value="20" />
+              <b class="mono" id="rngOutlierVal">2.0σ</b>
+            </div>
+            <button class="btn btn-wide" id="btnOutlier">Удалить выбросы</button>
+          </div>
+        </section>
+
+        <!-- ALIGN -->
+        <section class="panel" data-panel="align">
+          <header class="panel-head">
+            <h2>Совмещение</h2>
+            <p>ICP-сведение фрагментов в одну модель.</p>
+          </header>
+
+          <div class="field">
+            <label>Фрагменты сцены</label>
+            <ul class="frag-list" id="fragList"><li class="empty">Пусто — добавьте скан или импортируйте файл</li></ul>
+            <button class="btn btn-wide" id="btnAddFrag">+ Добавить фрагмент…</button>
+          </div>
+
+          <div class="field">
+            <label>Грубая посадка выбранного</label>
+            <div class="btn-row">
+              <button class="btn" data-rot="y-90">↺ Y −90°</button>
+              <button class="btn" data-rot="y+90">↻ Y +90°</button>
+            </div>
+            <div class="btn-row">
+              <button class="btn" data-rot="x+90">↻ X +90°</button>
+              <button class="btn" data-rot="z+90">↻ Z +90°</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="slider-row">
+              <span>Порог ICP</span>
+              <input type="range" id="rngIcpDist" min="2" max="60" value="20" />
+              <b class="mono" id="rngIcpDistVal">20 мм</b>
+            </div>
+            <button class="btn btn-primary btn-wide" id="btnIcp">Запустить ICP</button>
+            <div class="statgrid">
+              <div><span>RMS</span><b class="mono" id="icpRms">—</b></div>
+              <div><span>Пар точек</span><b class="mono" id="icpPairs">—</b></div>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-accent btn-wide" id="btnMergeAll">Объединить всё в одну сетку</button>
+          </div>
+        </section>
+
+        <!-- EXPORT -->
+        <section class="panel" data-panel="export">
+          <header class="panel-head">
+            <h2>Экспорт</h2>
+            <p>Форматы для слайсеров, CAD и публикации.</p>
+          </header>
+
+          <div class="field">
+            <label>Формат</label>
+            <div class="format-grid" id="formatGrid">
+              <button class="fmt is-active" data-format="stl-binary"><b>STL</b><span>binary</span></button>
+              <button class="fmt" data-format="stl-ascii"><b>STL</b><span>ascii</span></button>
+              <button class="fmt" data-format="obj"><b>OBJ</b><span>+ цвета</span></button>
+              <button class="fmt" data-format="ply-binary"><b>PLY</b><span>binary</span></button>
+              <button class="fmt" data-format="ply-ascii"><b>PLY</b><span>ascii</span></button>
+              <button class="fmt" data-format="3mf"><b>3MF</b><span>печать</span></button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Единицы 3MF</label>
+            <select id="selExportUnit" class="input">
+              <option value="millimeter" selected>миллиметр</option>
+              <option value="meter">метр</option>
+              <option value="centimeter">сантиметр</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="exportName">Имя файла</label>
+            <input id="exportName" class="input mono" value="senseforge-scan" spellcheck="false" />
+          </div>
+
+          <div class="export-summary" id="exportSummary">
+            <div><span>Треугольников</span><b class="mono" id="expTris">0</b></div>
+            <div><span>Оценка размера</span><b class="mono" id="expSize">0 B</b></div>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-primary btn-wide" id="btnExport">
+              <svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 19h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              Скачать
+            </button>
+            <div class="btn-row">
+              <button class="btn btn-ghost" id="btnExportPng">Снимок PNG</button>
+              <button class="btn btn-ghost" id="btnCopyStats">Копировать отчёт</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Куда это открывается</label>
+            <ul class="compat">
+              <li><b>STL</b> — Bambu Studio, PrusaSlicer, Cura, IdeaMaker</li>
+              <li><b>3MF</b> — Bambu Studio, PrusaSlicer, Orca, Windows 3D Viewer</li>
+              <li><b>OBJ</b> — Blender, MeshLab, Fusion 360</li>
+              <li><b>PLY</b> — CloudCompare, MeshLab, Open3D</li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section class="panel" data-panel="settings">
+          <header class="panel-head">
+            <h2>Настройки</h2>
+            <p>Оформление, производительность и устройство.</p>
+          </header>
+
+          <div class="field">
+            <label>Акцент</label>
+            <div class="swatches" id="swatches">
+              <button class="swatch is-active" data-accent="cyan" style="--sw:#22d3ee"></button>
+              <button class="swatch" data-accent="violet" style="--sw:#a78bfa"></button>
+              <button class="swatch" data-accent="emerald" style="--sw:#34d399"></button>
+              <button class="swatch" data-accent="amber" style="--sw:#fbbf24"></button>
+              <button class="swatch" data-accent="rose" style="--sw:#fb7185"></button>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="switch-row">
+              <span>Авто-вращение стола</span>
+              <button class="switch" id="swTurntable" role="switch" aria-checked="false"><i></i></button>
+            </div>
+            <div class="switch-row">
+              <span>Показывать глубину цветом</span>
+              <button class="switch is-on" id="swCloudDepth" role="switch" aria-checked="true"><i></i></button>
+            </div>
+            <div class="switch-row">
+              <span>Энергосбережение (30 fps cap)</span>
+              <button class="switch" id="swEco" role="switch" aria-checked="false"><i></i></button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Устройство USB</label>
+            <button class="btn btn-wide" id="btnProbeUsb">Опросить USB-порты</button>
+            <ul class="devlist" id="usbList"><li class="empty">WebUSB недоступен в этом браузере — используйте Chrome или Edge.</li></ul>
+          </div>
+
+          <div class="field">
+            <label>Горячие клавиши</label>
+            <ul class="keys">
+              <li><kbd>1</kbd>–<kbd>6</kbd> режимы</li>
+              <li><kbd>Space</kbd> старт / пауза скана</li>
+              <li><kbd>F</kbd> вписать в кадр</li>
+              <li><kbd>W</kbd> каркас</li>
+              <li><kbd>T</kbd> вращение</li>
+              <li><kbd>M</kbd> линейка</li>
+              <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> отмена / повтор</li>
+              <li><kbd>Ctrl</kbd>+<kbd>S</kbd> экспорт</li>
+            </ul>
+          </div>
+
+          <div class="about">
+            <b>SenseForge 1.0</b>
+            <span>Открытая студия сканирования для 3D Systems Sense 2.</span>
+            <span class="mono">MIT · без облака · без телеметрии</span>
+          </div>
+        </section>
+      </aside>
+
+      <!-- ============ BOTTOM BAR ============ -->
+      <footer class="bottombar">
+        <div class="bb-left">
+          <span class="bb-item" id="bbHint">Готово к работе</span>
+        </div>
+        <div class="bb-right">
+          <span class="bb-item mono" id="bbDraw">— calls</span>
+          <span class="bb-item mono" id="bbSource">источник: симулятор</span>
+        </div>
+      </footer>
+    </div>
+
+    <input type="file" id="fileInput" accept=".ply,.obj,.stl,.3mf" multiple hidden />
+    <div class="toasts" id="toasts"></div>
+    <div class="modal" id="helpModal" hidden>
+      <div class="modal-card">
+        <header><h3>Быстрый старт</h3><button class="icon-btn" id="btnHelpClose">✕</button></header>
+        <div class="modal-body" id="helpBody"></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
