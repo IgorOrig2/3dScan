@@ -6,13 +6,8 @@ before anything else is tried. Same as `senseforge_daemon.py --probe`.
     npm run probe                 # or: python3 daemon/tools/usb_probe.py
     python3 daemon/tools/usb_probe.py --json
 
-Checks, in order:
-  1. every USB device present (sysfs on Linux, PowerShell on Windows) and whether
-     its VID:PID is an Intel SR300-class id (the Sense 2 module);
-  2. on Linux: every /dev/video* node with its driver, capture capability and
-     pixel formats (the depth node should offer Z16 / Y16, or INZI on a stock
-     kernel);
-  3. whether pyrealsense2 / librealsense2 is installed and lists the device.
+Checks Windows USB devices and whether pyrealsense2 lists a device.
+Known USB IDs are only hints and must be verified on actual hardware.
 """
 
 import argparse

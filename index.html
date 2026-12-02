@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#05070c" />
-    <meta name="description" content="SenseForge — открытая студия 3D-сканирования для 3D Systems Sense 2. Windows 10/11, Ubuntu, Android." />
+    <meta name="description" content="SenseForge — открытая студия 3D-сканирования для 3D Systems Sense 2. Windows 10/11." />
     <link rel="icon" href="/icons/icon-512.png" />
     <link rel="apple-touch-icon" href="/icons/icon-512.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -204,10 +204,10 @@
           <div class="field" id="daemonField" hidden>
             <label for="daemonUrl">Адрес демона захвата</label>
             <div class="input-row">
-              <input id="daemonUrl" class="input mono" placeholder="ws://192.168.1.20:8765" spellcheck="false" />
+              <input id="daemonUrl" class="input mono" placeholder="По умолчанию: локальная служба" spellcheck="false" />
               <button class="btn btn-sm" id="btnConnect">Связать</button>
             </div>
-            <p class="hint" id="daemonHint">Демон <code>daemon/senseforge_daemon.py</code> работает на ПК с Windows 10/11 или Ubuntu. Планшет может управлять им по Wi-Fi.</p>
+            <p class="hint" id="daemonHint">Локальная служба захвата работает на этом ПК с Windows 10/11.</p>
           </div>
 
           <div class="field" id="importField" hidden>
@@ -270,9 +270,9 @@
           <div class="field">
             <label>Положение камеры · реальный сканер</label>
             <select id="selTracking" class="input">
-              <option value="turntable" selected>Поворотный стол · известная скорость</option>
+              <option value="turntable">Поворотный стол · известная скорость</option>
               <option value="static">Объект неподвижен · усреднение кадров</option>
-              <option value="icp">Ручной сканер · ICP кадр-к-кадру (эксперимент)</option>
+              <option value="icp" selected>Ручной сканер · ICP кадр-к-кадру (эксперимент)</option>
             </select>
             <div class="slider-row" id="rowTurntable">
               <span>Скорость стола</span>
@@ -281,6 +281,7 @@
             </div>
           </div>
 
+          <div class="tracking-card" role="status" aria-live="polite"><span class="tracking-dot"></span><div><b>Защита модели</b><p id="trackingStatus">Ожидание сканирования</p><small>ICP пропускает сомнительные кадры. Откат сохраняет предыдущую контрольную точку и останавливает скан.</small></div></div>
           <div class="actions">
             <button class="btn btn-primary btn-wide" id="btnStartScan">
               <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>
@@ -289,6 +290,7 @@
             <div class="btn-row">
               <button class="btn" id="btnPause">Пауза</button>
               <button class="btn btn-danger-ghost" id="btnStop">Стоп</button>
+              <button class="btn" id="btnRollback" disabled title="Восстановить предыдущую контрольную точку и остановить скан">Откат</button>
             </div>
           </div>
 

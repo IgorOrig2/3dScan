@@ -741,3 +741,10 @@ input[type="range"]::-moz-range-thumb {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }
+
+/* Scan safety: a clear, persistent state in the dark workspace. */
+.tracking-card { display:flex; gap:10px; padding:12px 13px; margin:12px 0; border:1px solid rgba(52,211,153,.22); border-radius:12px; background:linear-gradient(135deg,rgba(52,211,153,.09),rgba(14,19,30,.8)); }
+.tracking-card b { color:#c4f5e6; font-size:12px; }
+.tracking-card p { margin:3px 0; color:var(--txt); font-size:12px; }
+.tracking-card small { display:block; color:var(--dim); line-height:1.45; }
+.tracking-dot { flex:none; width:8px; height:8px; border-radius:50%; background:var(--green); margin-top:5px; box-shadow:0 0 12px rgba(52,211,153,.7); }

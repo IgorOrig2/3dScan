@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "SenseForge — open cross-platform scanning studio for the 3D Systems Sense 2 (Windows 10/11, Ubuntu, Android). Web/PWA core + Python capture daemon.",
+  "description": "SenseForge — experimental scanning studio for 3D Systems Sense 2 on Windows 10/11.",
   "license": "MIT",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",

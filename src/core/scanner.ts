@@ -6,7 +6,7 @@
  *
  *   simulator  – baked SDF bust, no hardware, always available (demo + CI)
  *   daemon     – WebSocket client for daemon/senseforge_daemon.py, which owns
- *                the real Sense 2 through OpenNI 2 (Windows) or V4L2 (Linux)
+ *                the real Sense 2 through experimental pyrealsense2 support on Windows
  *   webusb     – information only: enumerates USB and identifies the scanner.
  *                Browsers refuse to claim video-class interfaces, so real
  *                capture always goes through the daemon.
@@ -175,7 +175,8 @@ export class DaemonBackend extends ScannerBackend {
     try {
       const res = await fetch(httpApiBase(target) + '/api/devices', { signal: AbortSignal.timeout(2500) });
       const devices = (await res.json()) as DeviceInfo[];
-      this.device = devices[0] ?? { id: 'daemon', name: 'Sense 2 · Daemon', backend: 'daemon' };
+      // A stopped daemon has no open device, but start must be allowed to retry.
+      this.device = devices[0] ?? { id: 'daemon-idle', name: 'Служба · сканер не открыт', backend: 'daemon' };
       this.events.onDevice(this.device);
       this.setState('ready');
       return this.device;
@@ -346,7 +347,7 @@ export async function probeWebUSB(): Promise<DeviceInfo[]> {
  * The browser must never dial 127.0.0.1 for the daemon (that address is the
  * user's own machine only when the app itself runs there). In the bundled
  * desktop build the page and the daemon share an origin, so we derive the
- * daemon base from window.location. For a remote host (e.g. an Android tablet
+ * daemon base from window.location. For a remote host (for development
  * driving a PC) the user supplies ws://host:8765 explicitly.
  */
 export function daemonUrlFromLocation(): string {
