@@ -748,3 +748,6 @@ input[type="range"]::-moz-range-thumb {
 .tracking-card p { margin:3px 0; color:var(--txt); font-size:12px; }
 .tracking-card small { display:block; color:var(--dim); line-height:1.45; }
 .tracking-dot { flex:none; width:8px; height:8px; border-radius:50%; background:var(--green); margin-top:5px; box-shadow:0 0 12px rgba(52,211,153,.7); }
+.capture-error { border:1px solid rgba(251,113,133,.5); background:#36151f; color:#ffe6ec; padding:12px; border-radius:10px; margin:12px 0; overflow-wrap:anywhere; user-select:text; }
+.capture-error p { margin:5px 0; font-family:var(--mono); font-size:12px; white-space:pre-wrap; }
+.capture-error small { color:#e7b4c1; }

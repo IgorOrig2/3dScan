@@ -1,4 +1,4 @@
-# SenseForge installer for Windows 10/11. Run from a regular PowerShell process.
+﻿# SenseForge installer for Windows 10/11. Run from a regular PowerShell process.
 param([string]$Ref = 'main')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -26,15 +26,15 @@ try {
     Require-Command 'node.exe' 'OpenJS.NodeJS.LTS'
     $nodeVersion = [version]((& node.exe -p 'process.versions.node'))
     if ($nodeVersion -lt [version]'22.12.0') { throw 'Нужен Node.js 22.12 или новее. Обновите Node.js LTS и повторите.' }
-    Require-Command 'py.exe' 'Python.Python.3.11'
-    & py.exe -3.11 -c 'import sys; assert sys.version_info[:2] == (3,11)'
+    Require-Command 'py.exe' 'Python.Python.3.9'
+    & py.exe -3.9 -c 'import sys; assert sys.version_info[:2] == (3,9)'
     if ($LASTEXITCODE -ne 0) {
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw 'Установите Python 3.11 x64 и повторите.' }
-        & winget install --id Python.Python.3.11 --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
-        if ($LASTEXITCODE -ne 0) { throw 'Не удалось установить Python 3.11.' }
+        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw 'Установите Python 3.9 x64 и повторите.' }
+        & winget install --id Python.Python.3.9 --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if ($LASTEXITCODE -ne 0) { throw 'Не удалось установить Python 3.9.' }
         Refresh-Path
-        & py.exe -3.11 -c 'import sys; assert sys.version_info[:2] == (3,11)'
-        if ($LASTEXITCODE -ne 0) { throw 'Python 3.11 не найден. Откройте CMD заново и повторите.' }
+        & py.exe -3.9 -c 'import sys; assert sys.version_info[:2] == (3,9)'
+        if ($LASTEXITCODE -ne 0) { throw 'Python 3.9 не найден. Откройте CMD заново и повторите.' }
     }
     Step 'Скачивание SenseForge'
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
@@ -51,10 +51,10 @@ try {
         & npm.cmd ci
         if ($LASTEXITCODE -ne 0) { throw 'npm ci завершился с ошибкой.' }
         Step 'Установка Python и драйвера захвата'
-        & py.exe -3.11 -m venv .venv
+        & py.exe -3.9 -m venv .venv
         if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать виртуальное окружение.' }
-        & .\.venv\Scripts\python.exe -m pip install numpy pyrealsense2
-        if ($LASTEXITCODE -ne 0) { throw 'Не удалось установить numpy/pyrealsense2. Проверьте сеть и совместимость Python.' }
+        & .\.venv\Scripts\python.exe -m pip install "numpy<2" "pyrealsense2==2.50.0.3812"
+        if ($LASTEXITCODE -ne 0) { throw 'Не удалось установить numpy/pyrealsense2 для SR300. Проверьте сеть и совместимость Python.' }
         & npm.cmd run build
         if ($LASTEXITCODE -ne 0) { throw 'Сборка завершилась с ошибкой.' }
     } finally { Pop-Location }

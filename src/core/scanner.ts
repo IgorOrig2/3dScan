@@ -209,35 +209,61 @@ export class DaemonBackend extends ScannerBackend {
     }
     this.ws = ws;
     this.frames = 0;
+    this.frameBytes = 0;
     this.t0 = performance.now();
-    ws.onmessage = (ev) => {
-      if (typeof ev.data === 'string') {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === 'error') this.events.onState('error', msg.message);
-          if (msg.type === 'status') this.events.onTelemetry(msg.telemetry ?? {});
-        } catch { /* ignore */ }
-        return;
-      }
-      const frame = decodeDaemonFrame(ev.data as ArrayBuffer);
-      if (frame) {
+    // A WebSocket opening is not a successful camera start. Wait for the
+    // daemon's explicit acknowledgement AND an actual valid depth frame.
+    return new Promise<void>((resolve) => {
+      let settled = false, started = false, gotFrame = false;
+      const timer = setTimeout(() => fail('Нет кадров глубины за 20 секунд. Проверьте USB 3, режим камеры и окно службы.'), 20000);
+      const fail = (message: string) => {
+        if (settled) { this.setState('error', message); return; }
+        settled = true;
+        clearTimeout(timer);
+        this.setState('error', message);
+        this.stop();
+        resolve();
+      };
+      const ready = () => {
+        if (!settled && started && gotFrame) {
+          settled = true;
+          clearTimeout(timer);
+          this.setState('streaming');
+          resolve();
+        }
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'error') { fail(String(msg.message || 'Ошибка службы захвата')); return; }
+            if (msg.type === 'status') {
+              if (msg.telemetry?.started === true) { started = true; ready(); }
+              this.events.onTelemetry(msg.telemetry ?? {});
+            }
+          } catch { /* ignore malformed status */ }
+          return;
+        }
+        const frame = decodeDaemonFrame(ev.data as ArrayBuffer);
+        if (!frame) return;
+        gotFrame = true;
+        ready();
         this.frames++;
         this.frameBytes += (ev.data as ArrayBuffer).byteLength;
         const el = (performance.now() - this.t0) / 1000;
         this.events.onFrame(frame);
-        this.events.onTelemetry({
-          frames: this.frames,
-          fps: +(this.frames / Math.max(el, 0.001)).toFixed(1),
-          throughput: `${((this.frameBytes / Math.max(el, 0.001)) / 1048576).toFixed(2)} MB/s`,
-        });
-      }
-    };
-    ws.onclose = () => {
-      this.ws = null;
-      if (this.state === 'streaming') this.setState('ready', 'stream closed');
-    };
-    ws.send(JSON.stringify({ type: 'start', width: cfg.width, height: cfg.height, fps: cfg.fps }));
-    this.setState('streaming');
+        this.events.onTelemetry({ frames: this.frames, fps: +(this.frames / Math.max(el, 0.001)).toFixed(1),
+          throughput: `${((this.frameBytes / Math.max(el, 0.001)) / 1048576).toFixed(2)} MB/s` });
+      };
+      ws.onclose = () => {
+        if (this.ws !== ws) return;
+        this.ws = null;
+        if (!settled) fail('Соединение со службой прервано до получения кадра.');
+        else if (this.state === 'streaming') this.setState('error', 'Поток прерван. Проверьте окно службы захвата.');
+      };
+      try { ws.send(JSON.stringify({ type: 'start', width: cfg.width, height: cfg.height, fps: cfg.fps })); }
+      catch { fail('Не удалось отправить команду запуска службе.'); }
+    });
   }
 
   setExposure(v: number): void {

@@ -6,15 +6,48 @@
 
 ## Установка одной командой
 
-**После публикации этих изменений в ветке `main`** вставьте в обычный CMD целиком и нажмите Enter:
+Вставьте в обычный CMD целиком и нажмите Enter. Команда явно добавляет UTF-8 BOM, чтобы работала и с Windows PowerShell 5.1:
 
 ```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Join-Path $env:TEMP 'SenseForge-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://github.com/IgorOrig2/3dScan/raw/refs/heads/main/install-windows.ps1' -OutFile $p; if ($?) { & $p }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Join-Path $env:TEMP 'SenseForge-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://github.com/IgorOrig2/3dScan/raw/refs/heads/main/install-windows.ps1' -OutFile $p; if ($?) { $s=[IO.File]::ReadAllText($p,[Text.Encoding]::UTF8); [IO.File]::WriteAllText($p,$s,(New-Object Text.UTF8Encoding $true)); & $p }"
 ```
 
-Скрипт проверяет Node.js и Python 3.11 и при отсутствии пытается установить их через winget, скачивает проект в `%LOCALAPPDATA%\SenseForge`, ставит зависимости, собирает приложение и создаёт ярлык **SenseForge** на рабочем столе. Если winget отсутствует, установлен слишком старый Node.js или загрузка не удалась, установите необходимую программу вручную и повторите. Скрипт не перезаписывает существующую папку: для переустановки сначала переименуйте её или удалите самостоятельно. Доступ к пакетам и драйверам из вашей сети может отличаться.
+Скрипт проверяет Node.js и Python 3.9 и при отсутствии пытается установить их через winget, скачивает проект в `%LOCALAPPDATA%\SenseForge`, ставит зависимости (для SR300 закреплена pyrealsense2 2.50.0.3812 и NumPy ниже 2), собирает приложение и создаёт ярлык **SenseForge** на рабочем столе. Если winget отсутствует, установлен слишком старый Node.js или загрузка не удалась, установите необходимую программу вручную и повторите. Скрипт не перезаписывает существующую папку: для переустановки сначала переименуйте её или удалите самостоятельно. Доступ к пакетам и драйверам из вашей сети может отличаться.
 
 Пока изменения ещё не опубликованы в `main`, команда выше их не скачает. Для проверки уже скачанного исходного кода запустите `powershell -NoProfile -ExecutionPolicy Bypass -File install-windows.ps1 -Ref arena/eb19b635-3dscan` **после публикации этой версии ветки**. Установщик скачивает архив указанной ветки, а не копирует локальную папку.
+
+### Проверка ранее установленной версии
+
+Для SR300 последний проверенный Intel SDK — 2.50.0; пакет Python 2.50 требует Python 3.9. При проверке на одном устройстве поток глубины 640×480 @ 30 fps с этой версией заработал, но работа приложения на всех ПК пока не подтверждена. Старые установки с Python 3.11 и SDK 2.54 можно диагностировать в отдельном окружении `.venv39`, не заменяя исходное. Закройте Viewer и окна SenseForge, затем:
+
+```cmd
+py -3.9 -m venv "%LOCALAPPDATA%\SenseForge\.venv39"
+"%LOCALAPPDATA%\SenseForge\.venv39\Scripts\python.exe" -m pip install "numpy<2" "pyrealsense2==2.50.0.3812"
+```
+
+Запустите службу из этого окружения, оставьте окно открытым:
+
+```cmd
+"%LOCALAPPDATA%\SenseForge\.venv39\Scripts\python.exe" "%LOCALAPPDATA%\SenseForge\daemon\senseforge_daemon.py" --backend realsense --no-start
+```
+
+В другом окне CMD запустите интерфейс:
+
+```cmd
+cd /d "%LOCALAPPDATA%\SenseForge" && npm run dev -- --host 127.0.0.1 --strictPort
+```
+
+Откройте `http://127.0.0.1:5173`, выберите Sense 2 и разрешение 640×480, 30 fps. Это временный запуск: старый ярлык продолжит использовать `.venv`, а не `.venv39`. Цвет не включён по умолчанию. Не обновляйте прошивку без необходимости.
+
+### Обновление уже установленного SenseForge
+
+После публикации исправления в `main` закройте окна SenseForge и RealSense Viewer и выполните в CMD:
+
+```cmd
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Join-Path $env:TEMP 'SenseForge-repair.ps1'; Invoke-WebRequest -UseBasicParsing 'https://github.com/IgorOrig2/3dScan/raw/refs/heads/main/repair-windows.ps1' -OutFile $p; if ($?) { & $p }"
+```
+
+Скрипт обновляет файлы программы, устанавливает версию SDK для SR300 и запускает приложение. Он использует `.venv39` и не удаляет исходное окружение; при занятых портах попросит закрыть работающие серверы. Скрипт изменяет файлы приложения и зависимости, поэтому можно заранее изучить [repair-windows.ps1](repair-windows.ps1). Он не может исправить несовместимый драйвер или гарантировать работу на каждом ПК.
 
 ## Первый запуск
 
@@ -37,6 +70,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Join-Path $env:TEMP '
 
 ## Для разработки
 
-Node.js 22.12+ и Python 3.11. `npm ci`, `npm run dev`, `npm run typecheck`, `npm test`, `npm run build`. Синтетический демон: `.venv\Scripts\python.exe daemon\senseforge_daemon.py --synthetic`; проверка кадров: `.venv\Scripts\python.exe daemon\tools\ws_client.py`. Python-тест совместимости протокола выполняется при наличии `python3` в PATH. Тесты симулятора и математических алгоритмов не подтверждают работу устройства.
+Node.js 22.12+ и Python 3.9. `npm ci`, `npm run dev`, `npm run typecheck`, `npm test`, `npm run build`. Синтетический демон: `.venv\Scripts\python.exe daemon\senseforge_daemon.py --synthetic`; проверка кадров: `.venv\Scripts\python.exe daemon\tools\ws_client.py`. Python-тест совместимости протокола выполняется при наличии `python3` в PATH. Тесты симулятора и математических алгоритмов не подтверждают работу устройства.
 
 При проектировании потери трекинга использовались подходы [Artec Studio](https://docs.artec3d.com/as/19/en/scan.html) и [Revo Scan](https://fliphtml5.com/kzbqy/ugaq/1218-PC-Revo-Scan-User-Manual/): остановка записи, возврат к знакомой области и удаление ошибочных кадров. Реализована только описанная выше экспериментальная подгруппа возможностей, а не все функции этих программ.

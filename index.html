@@ -221,11 +221,11 @@
             <div class="input-grid">
               <select id="selResolution" class="input">
                 <option value="240x180">240 × 180 · 30 fps</option>
-                <option value="320x240" selected>320 × 240 · 30 fps</option>
-                <option value="640x480">640 × 480 · 15 fps</option>
+                <option value="320x240">320 × 240</option>
+                <option value="640x480" selected>640 × 480 · SR300</option>
               </select>
               <select id="selFps" class="input">
-                <option>10</option><option selected>15</option><option>24</option><option>30</option>
+                <option>10</option><option>15</option><option>24</option><option selected>30</option>
               </select>
             </div>
           </div>
@@ -281,6 +281,7 @@
             </div>
           </div>
 
+          <div id="captureErrorBox" class="capture-error" role="alert" hidden><b>Не удалось получить кадры</b><p id="captureError"></p><small>Скопируйте текст ошибки и проверьте окно SenseForge capture.</small></div>
           <div class="tracking-card" role="status" aria-live="polite"><span class="tracking-dot"></span><div><b>Защита модели</b><p id="trackingStatus">Ожидание сканирования</p><small>ICP пропускает сомнительные кадры. Откат сохраняет предыдущую контрольную точку и останавливает скан.</small></div></div>
           <div class="actions">
             <button class="btn btn-primary btn-wide" id="btnStartScan">

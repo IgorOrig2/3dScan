@@ -420,7 +420,7 @@ async function ensureBackend(): Promise<ScannerBackend | null> {
     backend = db;
     if (!dev) {
       setPill('error', 'демон недоступен');
-      toast('Демон захвата не отвечает. Запустите daemon/senseforge_daemon.py на ПК.', 'err', 6000);
+      toast('Служба захвата недоступна. Закройте SenseForge и запустите ярлык снова.', 'err', 6000);
       return null;
     }
     setPill('ready', dev.name);
@@ -435,7 +435,7 @@ async function ensureBackend(): Promise<ScannerBackend | null> {
 const scannerEvents = {
   onFrame: (frame: DepthFrame) => handleFrame(frame),
   onState: (s: BackendState, detail?: string) => {
-    if (s === 'error') { setPill('error', 'ошибка'); setHint(detail ?? 'ошибка устройства', 'is-error'); }
+    if (s === 'error') { const msg = detail ?? 'Ошибка устройства'; setPill('error', 'ошибка'); setHint(msg, 'is-error'); $('#captureError').textContent = msg; $('#captureErrorBox').hidden = false; }
     else if (s === 'streaming') setPill('streaming', 'поток активен');
     else if (s === 'ready') setPill('ready', 'готов');
     else if (s === 'connecting') setPill('connecting', 'подключение…');
@@ -448,6 +448,7 @@ const scannerEvents = {
 
 async function startScan(): Promise<void> {
   if (state.scanning) { togglePause(); return; }
+  $('#captureErrorBox').hidden = true;
   const be = await ensureBackend();
   if (!be) return;
 
@@ -471,7 +472,7 @@ async function startScan(): Promise<void> {
 
   const cfg = currentStreamCfg();
   await be.start(cfg);
-  if (be.state !== 'streaming') { toast('Не удалось запустить поток. Проверьте окно службы.', 'err', 6000); return; }
+  if (be.state !== 'streaming') { toast('Не удалось запустить поток — подробности в панели сканирования.', 'err', 6000); return; }
   if (be instanceof SimulatorBackend) {
     be.rotating = ($('#swRotate') as HTMLElement).classList.contains('is-on');
     be.noise = ($('#swNoise') as HTMLElement).classList.contains('is-on') ? 0.0011 : 0.00005;
@@ -1091,6 +1092,10 @@ function wire(): void {
     const btn = (e.target as HTMLElement).closest('button[data-source]') as HTMLElement | null;
     if (!btn || state.scanning) return;
     state.source = btn.dataset.source as 'simulator' | 'daemon' | 'import';
+    if (state.source === 'daemon') {
+      ($('#selResolution') as HTMLSelectElement).value = '640x480';
+      ($('#selFps') as HTMLSelectElement).value = '30';
+    }
     $$('#segSource button').forEach((b) => b.classList.toggle('is-active', b === btn));
     $('#daemonField').hidden = state.source !== 'daemon';
     $('#importField').hidden = state.source !== 'import';
@@ -1099,6 +1104,7 @@ function wire(): void {
 
   ($('#daemonUrl') as HTMLInputElement).value = daemonUrlFromLocation() || '';
   $('#btnConnect').addEventListener('click', async () => {
+    $('#captureErrorBox').hidden = true;
     setHint('Подключение к демону…', 'is-busy');
     const be = await ensureBackend();
     if (be) { toast('Демон захвата подключён', 'ok'); setHint('Готово к работе'); }
