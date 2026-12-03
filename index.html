@@ -112,13 +112,13 @@
             <span class="hud-value mono" id="hudFrames">0</span>
           </div>
           <div class="hud-card">
-            <span class="hud-label">Покрытие</span>
+            <span class="hud-label">Направления</span>
             <span class="hud-value mono" id="hudCoverage">0%</span>
           </div>
         </div>
 
         <div class="hud hud-tr">
-          <canvas id="coverageGlobe" width="112" height="112" title="Карта покрытия"></canvas>
+          <canvas id="coverageGlobe" width="112" height="112" title="Распределение поверхности по направлениям, не оценка полноты или точности"></canvas>
         </div>
 
         <!-- live scan preview -->
@@ -126,10 +126,6 @@
           <div class="preview-pane">
             <span class="preview-tag">DEPTH</span>
             <canvas id="depthPreview" width="240" height="180"></canvas>
-          </div>
-          <div class="preview-pane">
-            <span class="preview-tag">RGB</span>
-            <canvas id="colorPreview" width="240" height="180"></canvas>
           </div>
         </div>
 
@@ -189,19 +185,10 @@
         <section class="panel is-active" data-panel="scan">
           <header class="panel-head">
             <h2>Сканирование</h2>
-            <p>Захват глубины с Sense 2, симулятора или файла.</p>
+            <p>Точная геометрия начинается с чистой глубины и устойчивого положения.</p>
           </header>
 
-          <div class="field">
-            <label>Источник</label>
-            <div class="seg seg-block" id="segSource">
-              <button data-source="simulator" class="is-active">Симулятор</button>
-              <button data-source="daemon">Sense 2</button>
-              <button data-source="import">Файл</button>
-            </div>
-          </div>
-
-          <div class="field" id="daemonField" hidden>
+          <div class="field" id="daemonField">
             <label for="daemonUrl">Адрес демона захвата</label>
             <div class="input-row">
               <input id="daemonUrl" class="input mono" placeholder="По умолчанию: локальная служба" spellcheck="false" />
@@ -210,47 +197,31 @@
             <p class="hint" id="daemonHint">Локальная служба захвата работает на этом ПК с Windows 10/11.</p>
           </div>
 
-          <div class="field" id="importField" hidden>
-            <label>Импорт готового скана</label>
-            <button class="btn btn-wide" id="btnImport">Выбрать файл…</button>
-            <p class="hint">Поддерживаются PLY (ascii/binary), OBJ и STL. Перетаскивание работает из любого места окна.</p>
-          </div>
-
           <div class="field">
             <label>Режим захвата</label>
             <div class="input-grid">
               <select id="selResolution" class="input">
-                <option value="240x180">240 × 180 · 30 fps</option>
-                <option value="320x240">320 × 240</option>
                 <option value="640x480" selected>640 × 480 · SR300</option>
               </select>
               <select id="selFps" class="input">
-                <option>10</option><option>15</option><option>24</option><option selected>30</option>
+                <option>10</option><option selected>30</option>
               </select>
             </div>
           </div>
 
-          <div class="field">
-            <label>Симулятор</label>
-            <div class="switch-row">
-              <span>Вращение стола</span>
-              <button class="switch is-on" id="swRotate" role="switch" aria-checked="true"><i></i></button>
-            </div>
-            <div class="switch-row">
-              <span>Шум датчика</span>
-              <button class="switch is-on" id="swNoise" role="switch" aria-checked="true"><i></i></button>
-            </div>
-            <div class="switch-row">
-              <span>Потери на скользящих углах</span>
-              <button class="switch is-on" id="swDropout" role="switch" aria-checked="true"><i></i></button>
-            </div>
-            <div class="slider-row">
-              <span>Скорость</span>
-              <input type="range" id="rngSpeed" min="5" max="90" value="32" />
-              <b class="mono" id="rngSpeedVal">32°/с</b>
-            </div>
+          <div class="quality-guide">
+            <div class="quality-guide__step"><span>01</span><div><b>Подготовьте объект</b><small>Матовая поверхность, неподвижный объект, дистанция около 0,5 м.</small></div></div>
+            <div class="quality-guide__step"><span>02</span><div><b>Ограничьте фон</b><small>Оставьте в диапазоне глубины объект и особенности для трекинга.</small></div></div>
+            <div class="quality-guide__step"><span>03</span><div><b>Двигайтесь медленно</b><small>Избегайте пустого стола и гладких плоскостей.</small></div></div>
           </div>
-
+          <div class="field">
+            <label>Диапазон глубины · мм</label>
+            <div class="input-grid">
+              <label class="subfield">От<input id="depthNear" class="input mono" type="number" min="200" max="2900" step="10" value="400" /></label>
+              <label class="subfield">До<input id="depthFar" class="input mono" type="number" min="210" max="3000" step="10" value="1200" /></label>
+            </div>
+            <p class="hint">Всё за пределами диапазона исключается до трекинга и построения модели. Меняйте до начала скана.</p>
+          </div>
           <div class="field">
             <label>Рабочий объём фьюжна (TSDF)</label>
             <div class="input-grid">
@@ -260,11 +231,13 @@
                 <option value="176">176³ · качество</option>
               </select>
               <select id="selTsdfSize" class="input">
-                <option value="0.6">0.6 м</option>
-                <option value="1.0" selected>1.0 м</option>
+                <option value="0.3">0.3 м</option>
+                <option value="0.6" selected>0.6 м</option>
+                <option value="1.0">1.0 м</option>
                 <option value="1.6">1.6 м</option>
               </select>
             </div>
+            <p class="hint" id="voxelHint">Шаг сетки — 4,69 мм. Это не точность сканирования.</p>
           </div>
 
           <div class="field">
@@ -282,7 +255,7 @@
           </div>
 
           <div id="captureErrorBox" class="capture-error" role="alert" hidden><b>Не удалось получить кадры</b><p id="captureError"></p><small>Скопируйте текст ошибки и проверьте окно SenseForge capture.</small></div>
-          <div class="tracking-card" role="status" aria-live="polite"><span class="tracking-dot"></span><div><b>Защита модели</b><p id="trackingStatus">Ожидание сканирования</p><small>ICP пропускает сомнительные кадры. Откат сохраняет предыдущую контрольную точку и останавливает скан.</small></div></div>
+          <div class="tracking-card" id="trackingCard" data-state="idle" role="status" aria-live="polite"><span class="tracking-dot"></span><div><b>Контроль трекинга · экспериментально</b><p id="trackingStatus">Ожидание сканирования</p><small>ICP отклоняет часть сомнительных кадров, но не гарантирует корректного совмещения. Откат восстанавливает контрольную точку и останавливает скан.</small></div></div>
           <div class="actions">
             <button class="btn btn-primary btn-wide" id="btnStartScan">
               <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>
@@ -297,9 +270,11 @@
 
           <div class="statgrid" id="scanStats">
             <div><span>Кадров</span><b class="mono" data-k="frames">0</b></div>
-            <div><span>Точек</span><b class="mono" data-k="points">0</b></div>
+            <div><span>Точек в диапазоне</span><b class="mono" data-k="points">0</b></div>
             <div><span>Ближ.</span><b class="mono" data-k="min">—</b></div>
             <div><span>Дальн.</span><b class="mono" data-k="max">—</b></div>
+            <div title="Остаток совмещения по выбранным парам — не точность модели"><span>Остаток ICP</span><b class="mono" data-k="rms">—</b></div>
+            <div><span>Пар ICP</span><b class="mono" data-k="pairs">—</b></div>
           </div>
 
           <button class="btn btn-accent btn-wide" id="btnFinish" disabled>
@@ -443,6 +418,9 @@
           <div class="field">
             <label>Фрагменты сцены</label>
             <ul class="frag-list" id="fragList"><li class="empty">Пусто — добавьте скан или импортируйте файл</li></ul>
+            <label for="selImportUnit">Единицы импортируемых координат</label>
+            <select id="selImportUnit" class="input"><option value="millimeter" selected>миллиметры</option><option value="meter">метры</option><option value="centimeter">сантиметры</option></select>
+            <p class="hint">У STL / OBJ / PLY нет надёжной информации о единицах. Выберите единицы исходного файла до импорта.</p>
             <button class="btn btn-wide" id="btnAddFrag">+ Добавить фрагмент…</button>
           </div>
 
@@ -496,7 +474,7 @@
           </div>
 
           <div class="field">
-            <label>Единицы 3MF</label>
+            <label>Единицы координат при экспорте</label>
             <select id="selExportUnit" class="input">
               <option value="millimeter" selected>миллиметр</option>
               <option value="meter">метр</option>
@@ -570,9 +548,9 @@
           </div>
 
           <div class="field">
-            <label>Устройство USB</label>
-            <button class="btn btn-wide" id="btnProbeUsb">Опросить USB-порты</button>
-            <ul class="devlist" id="usbList"><li class="empty">WebUSB недоступен в этом браузере — используйте Chrome или Edge.</li></ul>
+            <label>Служба захвата</label>
+            <button class="btn btn-wide" id="btnProbeUsb">Проверить соединение</button>
+            <ul class="devlist" id="usbList"><li class="empty">Проверка доступности локальной службы захвата.</li></ul>
           </div>
 
           <div class="field">
@@ -604,7 +582,7 @@
         </div>
         <div class="bb-right">
           <span class="bb-item mono" id="bbDraw">— calls</span>
-          <span class="bb-item mono" id="bbSource">источник: симулятор</span>
+          <span class="bb-item mono" id="bbSource">источник: Sense 2</span>
         </div>
       </footer>
     </div>
