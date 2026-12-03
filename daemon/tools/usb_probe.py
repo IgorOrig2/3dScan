@@ -33,12 +33,7 @@ def main() -> int:
         try:
             import pyrealsense2 as rs  # type: ignore
             ctx = rs.context()
-            out["realsense"] = [
-                {"name": d.get_info(rs.camera_info.name), "serial": d.get_info(rs.camera_info.serial_number),
-                 "firmware": d.get_info(rs.camera_info.firmware_version),
-                 "usb": d.get_info(rs.camera_info.usb_type_descriptor)}
-                for d in ctx.query_devices()
-            ]
+            out["realsense"] = [daemon.device_info(d, rs) for d in ctx.query_devices()]
         except ImportError:
             pass
         print(json.dumps(out, indent=2))

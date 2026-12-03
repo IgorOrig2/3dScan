@@ -63,7 +63,7 @@ export function icpRegister(source: PointCloud, target: PointCloud, opts: ICPOpt
   if (sn < 4 || tn < 4) return identity();
 
   const bb = bounds(tp, tn);
-  const grid = new SpatialHashLite(tp, Math.max(bb.diagonal / 180, 1e-6));
+  const grid = new SpatialHashLite(tp, Math.max(bb.diagonal / 180, maxDistance / 2, 1e-6));
 
   // Target normals: use the ones shipped with the cloud, else estimate them
   // from the k-nearest neighbours (sign is irrelevant for the metric).

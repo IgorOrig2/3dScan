@@ -355,6 +355,7 @@ class Capture:
         self.backend: Optional[Backend] = None
         self.thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
+        self.transition_lock = threading.RLock()
         self.clients: set["Client"] = set()
         self.frames_total = 0
         self.fps_measured = 0.0
@@ -363,31 +364,38 @@ class Capture:
         self._stop = threading.Event()
 
     def start(self, backend: Backend) -> None:
-        with self.lock:
-            if self.backend is not None:
-                return
-            try:
-                backend.open()
-            except Exception:
-                backend.close()
-                raise
-            self.backend = backend
-            self._stop.clear()
-            self.thread = threading.Thread(target=self._run, name="capture", daemon=True)
-            self.thread.start()
+        with self.transition_lock:
+            with self.lock:
+                if self.backend is not None:
+                    return
+                try:
+                    backend.open()
+                except Exception:
+                    backend.close()
+                    raise
+                self.backend = backend
+                self._stop.clear()
+                self.last_error = None
+                self.thread = threading.Thread(target=self._run, name="capture", daemon=True)
+                self.thread.start()
 
     def stop(self) -> None:
-        with self.lock:
-            be = self.backend
-            self.backend = None
-        self._stop.set()
-        if be is not None:
-            try:
+        # Never stop the native pipeline while its thread is inside read().
+        # RealSense wait_for_frames is bounded at 2 seconds; joining first avoids
+        # calling pipe.stop concurrently with a native frame acquisition.
+        with self.transition_lock:
+            self._stop.set()
+            thread = self.thread
+            if thread and thread is not threading.current_thread():
+                thread.join(timeout=4)
+                if thread.is_alive():
+                    raise DaemonError("Capture thread did not stop; restart the SenseForge capture service.")
+            with self.lock:
+                be = self.backend
+                self.backend = None
+                self.thread = None
+            if be is not None:
                 be.close()
-            except Exception:
-                pass
-        if self.thread and self.thread is not threading.current_thread():
-            self.thread.join(timeout=3)
 
     def _run(self) -> None:
         be = self.backend
@@ -408,6 +416,8 @@ class Capture:
                 self.broadcast_text({"type": "error", "message": self.last_error})
                 time.sleep(0.2)
                 continue
+            if self._stop.is_set() or self.backend is not be:
+                break
             if frame is None:
                 time.sleep(0.005)
                 continue
@@ -482,10 +492,11 @@ class Capture:
     def restart(self, width: int, height: int, fps: int) -> dict[str, Any]:
         """(Re)start the capture with a new stream configuration."""
         global ARGS
-        self.stop()
         try:
-            be = make_backend(ARGS, width, height, fps)
-            self.start(be)
+            with self.transition_lock:
+                self.stop()
+                be = make_backend(ARGS, width, height, fps)
+                self.start(be)
             log(f"stream {width}x{height}@{fps} via {be.name}")
             return {"type": "status", "telemetry": {"started": True, "backend": be.name,
                                                      "width": width, "height": height, "fps": fps}}
@@ -815,6 +826,19 @@ KNOWN_IDS = {
 }
 
 
+def device_info(device: Any, rs: Any) -> dict[str, str]:
+    """Optional device descriptors differ between RealSense models and SDK versions."""
+    result: dict[str, str] = {}
+    for key, attribute in (("name", "name"), ("serial", "serial_number"),
+                           ("firmware", "firmware_version"), ("usb", "usb_type_descriptor")):
+        try:
+            option = getattr(rs.camera_info, attribute, None)
+            result[key] = device.get_info(option) if option is not None and device.supports(option) else ""
+        except RuntimeError:
+            result[key] = ""
+    return result
+
+
 def probe() -> int:
     print("USB devices:")
     found = False
@@ -832,8 +856,9 @@ def probe() -> int:
         devs = list(ctx.query_devices())
         print(f"librealsense2: {len(devs)} device(s)")
         for d in devs:
-            print(f"  {d.get_info(rs.camera_info.name)} s/n {d.get_info(rs.camera_info.serial_number)} "
-                  f"fw {d.get_info(rs.camera_info.firmware_version)} usb {d.get_info(rs.camera_info.usb_type_descriptor)}")
+            info = device_info(d, rs)
+            print(f"  {info['name'] or 'RealSense'} s/n {info['serial'] or 'unknown'} "
+                  f"fw {info['firmware'] or 'unknown'} usb {info['usb'] or 'unknown'}")
     except ImportError:
         print("librealsense2 (pyrealsense2): not installed -> the 'realsense' backend is unavailable")
     if not found:
