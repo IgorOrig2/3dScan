@@ -751,3 +751,16 @@ input[type="range"]::-moz-range-thumb {
 .capture-error { border:1px solid rgba(251,113,133,.5); background:#36151f; color:#ffe6ec; padding:12px; border-radius:10px; margin:12px 0; overflow-wrap:anywhere; user-select:text; }
 .capture-error p { margin:5px 0; font-family:var(--mono); font-size:12px; white-space:pre-wrap; }
 .capture-error small { color:#e7b4c1; }
+
+/* A short, honest capture checklist placed next to the controls. */
+.quality-guide { display:grid; gap:10px; padding:14px; border:1px solid rgba(34,211,238,.16); border-radius:12px; background:linear-gradient(135deg,rgba(34,211,238,.08),rgba(12,17,27,.88)); }
+.quality-guide__step { display:flex; gap:10px; align-items:flex-start; }
+.quality-guide__step > span { color:var(--accent); font:600 10px var(--mono); padding-top:2px; }
+.quality-guide__step b { display:block; font-size:12px; color:var(--txt); }
+.quality-guide__step small { display:block; color:var(--dim); line-height:1.4; margin-top:2px; }
+.subfield { color:var(--dim); font-size:11px; display:flex; flex-direction:column; gap:4px; }
+.tracking-card:has(#trackingStatus:not(:empty)) { border-color:rgba(34,211,238,.20); }
+.tracking-card[data-state="lost"] { border-color:rgba(251,113,133,.6); background:rgba(110,25,45,.25); }
+.tracking-card[data-state="lost"] .tracking-dot { background:var(--rose); box-shadow:0 0 12px rgba(251,113,133,.7); }
+.tracking-card[data-state="manual"] { border-color:rgba(251,191,36,.45); }
+.tracking-card[data-state="manual"] .tracking-dot { background:var(--amber); box-shadow:none; }

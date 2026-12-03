@@ -1,30 +1,40 @@
 import { TSDFVolume, depthFrameToCloud, depthStats, turntablePose, type DepthFrame } from './core/reconstruction';
-import { bounds, type PointCloud } from './core/mesh';
+import type { PointCloud } from './core/mesh';
 import { icpRegister } from './core/icp';
 import { TrackingGate, plausibleTracking, snapshotVolume, restoreVolume, type VolumeSnapshot } from './core/scan-safety';
 import { trackingCloud } from './core/tracking-cloud';
+import { limitDepth, normalSpread, robustCloudCenter } from './core/depth-quality';
 
 type Mode = 'icp' | 'turntable' | 'static';
 let volume: TSDFVolume;
 let centered = false, axis: [number, number] = [0, 0], frames = 0;
 let lastCloud: PointCloud | null = null, lastPose: Float64Array | null = null, lastDelta: Float64Array | null = null;
 let gate = new TrackingGate(), checkpoints: VolumeSnapshot[] = [];
+let near = .4, far = 1.2;
+let trackingReason = '';
+let lastRms: number | null = null, lastPairs = 0;
 
 function poseFor(frame: DepthFrame, mode: Mode, theta: number): Float64Array | null {
   if (mode === 'turntable') return turntablePose(theta, axis[0], axis[1]);
   if (mode === 'static') return new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+  lastRms = null; lastPairs = 0;
   const cloud = trackingCloud(frame);
   const n = cloud.positions.length / 3;
-  if (n < 120) { gate.accept(false); lastDelta = null; return null; }
+  if (n < 120) { trackingReason = 'Мало точек: проверьте дистанцию и освещение'; gate.accept(false); lastDelta = null; return null; }
+  if (normalSpread(cloud) < .00035) { trackingReason = 'Мало геометрических деталей: плоскость не позволяет надёжно определить положение'; gate.accept(false); lastDelta = null; return null; }
   if (lastCloud && lastPose) {
     const result = icpRegister(cloud, lastCloud, { iterations: 8, maxDistance: .06, trim: .8, initial: gate.lost ? undefined : lastDelta ?? undefined });
-    if (!gate.accept(plausibleTracking(result, n))) { lastDelta = null; return null; }
+    lastRms = Number.isFinite(result.rms) ? result.rms : null; lastPairs = result.correspondences;
+    if (!gate.accept(plausibleTracking(result, n))) { trackingReason = 'Положение не подтверждено: вернитесь к последнему виду'; lastDelta = null; return null; }
     const d = result.matrix, P = lastPose, M = new Float64Array(16);
     for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++)
       M[r * 4 + c] = P[r * 4] * d[c] + P[r * 4 + 1] * d[4+c] + P[r * 4 + 2] * d[8+c] + P[r * 4 + 3] * d[12+c];
     lastPose = M; lastDelta = Float64Array.from(d);
-  } else lastPose = new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
-  lastCloud = cloud;
+  } else {
+    if (!gate.accept(true)) { trackingReason = 'Ожидание стабильного начального вида'; return null; }
+    lastPose = new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+  }
+  lastCloud = cloud; trackingReason = '';
   return lastPose;
 }
 
@@ -33,16 +43,21 @@ self.onmessage = (e: MessageEvent) => {
   try {
     if (m.type === 'init') {
       volume = new TSDFVolume({ resolution: m.res, size: m.size, truncation: Math.max(.006, m.size / m.res * 2.6) });
+      near = m.near ?? .4; far = m.far ?? 1.2; trackingReason = ''; lastRms = null; lastPairs = 0;
       centered = false; frames = 0; axis = [0,0]; lastCloud = null; lastPose = null; lastDelta = null; gate = new TrackingGate(); checkpoints = [];
     } else if (m.type === 'pause-resume') { gate.accept(false); lastDelta = null; }
     else if (m.type === 'frame') {
-      const frame: DepthFrame = m.frame;
+      const frame: DepthFrame = limitDepth(m.frame, near, far);
       let center: [number, number, number] | null = null;
       if (!centered && depthStats(frame).validPixels > 400) {
-        const cloud = depthFrameToCloud(frame, 5), bb = bounds(cloud.positions, cloud.positions.length / 3);
-        center = bb.center; volume.recenter(center); axis = [bb.center[0], bb.center[2]]; centered = true;
+        const cloud = depthFrameToCloud(frame, 5);
+        center = robustCloudCenter(cloud); volume.recenter(center); axis = [center[0], center[2]]; centered = true;
       }
       let accepted = false;
+      if (!centered && m.mode === 'icp') {
+        gate.accept(false); lastDelta = null;
+        trackingReason = 'Мало точек в заданном диапазоне глубины';
+      }
       if (centered) {
         const pose = m.simulator ? frame.pose : poseFor(frame, m.mode, m.theta);
         if (pose !== null) {
@@ -52,8 +67,10 @@ self.onmessage = (e: MessageEvent) => {
           }
         }
       }
+      // A rejected first view must not permanently choose the volume centre.
+      if (!accepted && frames === 0) centered = false;
       const mesh = accepted && frames % (volume.res >= 160 ? 10 : 6) === 0 ? volume.extractMesh() : null;
-      self.postMessage({ type: 'frame', frames, center, mesh, lost: gate.lost, hasCheckpoint: checkpoints.length > 0, mode: m.mode });
+      self.postMessage({ type: 'frame', frames, center, mesh, lost: gate.lost, reason: trackingReason, rms: lastRms, pairs: lastPairs, hasCheckpoint: checkpoints.length > 0, mode: m.mode });
     } else if (m.type === 'rollback') {
       if (!checkpoints.length) throw new Error('Нет контрольной точки');
       const checkpoint = checkpoints.length > 1 && checkpoints[checkpoints.length - 1].frames === frames ? checkpoints[0] : checkpoints[checkpoints.length - 1];

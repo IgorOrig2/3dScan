@@ -21,11 +21,11 @@ import {
   meshToCloud, planeCut, quadricDecimate, statisticalOutliers, voxelDownsample, filterCloud,
 } from '@core/processing';
 import {
-  TSDFVolume, cameraToYUp, depthFrameToCloud, depthStats,
+  cameraToYUp, depthStats,
   type DepthFrame,
 } from '@core/reconstruction';
 import {
-  DaemonBackend, SimulatorBackend, probeWebUSB, daemonUrlFromLocation,
+  DaemonBackend, daemonUrlFromLocation,
   type ScannerBackend, type BackendState, type DeviceInfo,
 } from '@core/scanner';
 import {
@@ -33,7 +33,8 @@ import {
   type ExportFormat,
 } from '@core/io';
 import { icpRegister } from '@core/icp';
-import { simulateFrame } from '@core/simulator';
+import { limitDepth } from '@core/depth-quality';
+import { convertCoordinates, type LengthUnit } from '@core/units';
 
 /* ------------------------------------------------------------------ */
 /* tiny DOM helpers                                                    */
@@ -48,7 +49,6 @@ interface Fragment { id: string; name: string; mesh: Mesh; }
 
 const state = {
   mode: 'scan' as Mode,
-  source: 'simulator' as 'simulator' | 'daemon' | 'import',
   fragments: [] as Fragment[],
   activeId: null as string | null,
   accent: 'cyan',
@@ -63,6 +63,8 @@ const scan = {
   worker: null as Worker | null,
   inFlight: false,
   previewAt: 0,
+  near: .4, far: 1.2,
+  rms: null as number | null, pairs: 0,
   frames: 0,
   points: 0,
   minD: 0,
@@ -267,18 +269,6 @@ function afterEdit(msg: string): void {
   toast(msg, 'ok', 2000);
 }
 
-/** Standard post-scan cleanup: weld, drop degenerates, close pinholes, compact. */
-function polish(m: Mesh, { holes = 40, smooth = 0, islands = true } = {}): Mesh {
-  let out = mergeVertices(m, 1e-5);
-  out = removeDegenerateFaces(out);
-  if (islands) out = keepLargestComponent(out);
-  if (holes > 0) out = fillHoles(out, holes);
-  if (smooth > 0) laplacianSmooth(out, smooth, 0.5);
-  out = compactMesh(out);
-  computeVertexNormals(out);
-  return out;
-}
-
 function standardize(m: Mesh): Mesh {
   // Centre on the origin and drop onto the Y=0 floor — what every slicer expects.
   const bb = bounds(m.positions, vertexCount(m));
@@ -360,24 +350,6 @@ function drawDepthPreview(frame: DepthFrame): void {
   ctx.putImageData(img, 0, 0);
 }
 
-function drawColorPreview(frame: DepthFrame): void {
-  const cv = $('#colorPreview') as HTMLCanvasElement;
-  cv.width = frame.width; cv.height = frame.height;
-  const ctx = cv.getContext('2d');
-  if (!ctx) return;
-  const img = ctx.createImageData(frame.width, frame.height);
-  if (frame.color) img.data.set(frame.color);
-  else {
-    for (let i = 0; i < frame.depth.length; i++) {
-      const z = frame.depth[i];
-      const v = z > 0 ? 90 : 12;
-      img.data[i * 4] = v; img.data[i * 4 + 1] = v; img.data[i * 4 + 2] = v + 14;
-    }
-  }
-  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
-  ctx.putImageData(img, 0, 0);
-}
-
 function thermal(t: number): [number, number, number] {
   const x = Math.max(0, Math.min(1, t));
   return [
@@ -397,31 +369,17 @@ function currentStreamCfg(): { width: number; height: number; fps: number } {
 }
 
 async function ensureBackend(): Promise<ScannerBackend | null> {
-  if (state.source === 'simulator') {
-    if (!(backend instanceof SimulatorBackend)) {
-      backend?.dispose();
-      backend = new SimulatorBackend(scannerEvents);
-    }
-    return backend;
+  const url = ($('#daemonUrl') as HTMLInputElement).value.trim() || daemonUrlFromLocation();
+  const db = new DaemonBackend(scannerEvents);
+  const dev = await db.connect(url);
+  backend?.dispose(); backend = db;
+  if (!dev) {
+    setPill('error', 'служба недоступна');
+    toast('Служба захвата недоступна. Закройте SenseForge и запустите ярлык снова.', 'err', 6000);
+    return null;
   }
-  if (state.source === 'daemon') {
-    const url = ($('#daemonUrl') as HTMLInputElement).value.trim() || daemonUrlFromLocation();
-    const db = new DaemonBackend(scannerEvents);
-    const dev = await db.connect(url);
-    backend?.dispose();
-    backend = db;
-    if (!dev) {
-      setPill('error', 'демон недоступен');
-      toast('Служба захвата недоступна. Закройте SenseForge и запустите ярлык снова.', 'err', 6000);
-      return null;
-    }
-    setPill('ready', dev.name);
-    $('#bbSource').textContent = `источник: ${dev.name}`;
-    return db;
-  }
-  toast('Выберите файл для импорта', 'warn');
-  $('#btnImport').click();
-  return null;
+  setPill('ready', dev.name);
+  return db;
 }
 
 const scannerEvents = {
@@ -441,6 +399,10 @@ const scannerEvents = {
 async function startScan(): Promise<void> {
   if (state.scanning) { togglePause(); return; }
   $('#captureErrorBox').hidden = true;
+  const near = Number(($('#depthNear') as HTMLInputElement).value) / 1000;
+  const far = Number(($('#depthFar') as HTMLInputElement).value) / 1000;
+  if (!Number.isFinite(near) || !Number.isFinite(far) || near < .2 || far > 3 || far <= near) { toast('Укажите диапазон глубины от 200 до 3000 мм, ближняя граница должна быть меньше дальней.', 'err', 6000); return; }
+  scan.near = near; scan.far = far;
   const be = await ensureBackend();
   if (!be) return;
 
@@ -460,10 +422,11 @@ async function startScan(): Promise<void> {
     $('#captureErrorBox').hidden = false;
     stopScan(false);
   };
-  worker.postMessage({ type: 'init', res, size });
+  worker.postMessage({ type: 'init', res, size, near, far });
   $('#trackingStatus').textContent = 'Ожидание первого кадра';
+  $('#trackingCard').dataset.state = 'idle';
   ($('#btnRollback') as HTMLButtonElement).disabled = true;
-  scan.points = 0;
+  scan.points = 0; scan.rms = null; scan.pairs = 0;
   scan.centred = false;
   scan.cloud = null;
   scan.startedAt = performance.now();
@@ -472,17 +435,12 @@ async function startScan(): Promise<void> {
   const cfg = currentStreamCfg();
   await be.start(cfg);
   if (be.state !== 'streaming') { scan.worker?.terminate(); scan.worker = null; toast('Не удалось запустить поток — подробности в панели сканирования.', 'err', 6000); return; }
-  if (be instanceof SimulatorBackend) {
-    be.rotating = ($('#swRotate') as HTMLElement).classList.contains('is-on');
-    be.noise = ($('#swNoise') as HTMLElement).classList.contains('is-on') ? 0.0011 : 0.00005;
-    be.dropouts = ($('#swDropout') as HTMLElement).classList.contains('is-on');
-    be.setSpeed((Number(($('#rngSpeed') as HTMLInputElement).value) * Math.PI) / 180);
-  }
+  scan.startedAt = performance.now();
   state.scanning = true;
   state.paused = false;
   ($('#selTracking') as HTMLSelectElement).disabled = true;
   ($('#rngTurntable') as HTMLInputElement).disabled = true;
-  $$('#segSource button').forEach(b => (b as HTMLButtonElement).disabled = true);
+  for (const id of ['depthNear', 'depthFar', 'selTsdfRes', 'selTsdfSize']) ($('#' + id) as HTMLInputElement).disabled = true;
   setStage('идёт сканирование');
   setHint('Сканирование… вращайте объект или обходите его вокруг', 'is-busy');
   $('#scanBanner').classList.add('is-on');
@@ -498,10 +456,9 @@ async function startScan(): Promise<void> {
 function togglePause(): void {
   if (!state.scanning) return;
   state.paused = !state.paused;
-  if (!state.paused && state.source === 'daemon' && ($('#selTracking') as HTMLSelectElement).value === 'icp') scan.worker?.postMessage({ type: 'pause-resume' });
-  if (backend instanceof SimulatorBackend) backend.setRotation(!state.paused && ($('#swRotate') as HTMLElement).classList.contains('is-on'));
+  if (!state.paused && ($('#selTracking') as HTMLSelectElement).value === 'icp') scan.worker?.postMessage({ type: 'pause-resume' });
   // Keep the stream alive for preview while paused; never integrate paused frames.
-  if (state.paused && state.source === 'daemon' && ($('#selTracking') as HTMLSelectElement).value === 'turntable') toast('На паузе стол должен продолжать вращаться с заданной скоростью; иначе завершите скан.', 'warn', 6000);
+  if (state.paused && ($('#selTracking') as HTMLSelectElement).value === 'turntable') toast('На паузе стол должен продолжать вращаться с заданной скоростью; иначе завершите скан.', 'warn', 6000);
   $('#btnPause').textContent = state.paused ? 'Продолжить' : 'Пауза';
   $('#btnPauseScan').textContent = state.paused ? 'Продолжить' : 'Пауза';
   setHint(state.paused ? 'Пауза' : 'Сканирование…', state.paused ? '' : 'is-busy');
@@ -514,12 +471,12 @@ function stopScan(finish: boolean): void {
   state.paused = false;
   ($('#selTracking') as HTMLSelectElement).disabled = false;
   ($('#rngTurntable') as HTMLInputElement).disabled = false;
-  $$('#segSource button').forEach(b => (b as HTMLButtonElement).disabled = false);
+  for (const id of ['depthNear', 'depthFar', 'selTsdfRes', 'selTsdfSize']) ($('#' + id) as HTMLInputElement).disabled = false;
   $('#scanBanner').classList.remove('is-on');
   $('#btnStartScan').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>Начать сканирование';
   viewport.setBeam(false);
-  setStage(finish ? 'модель собрана' : 'скан остановлен');
-  setHint(finish ? 'Модель готова — отредактируйте и экспортируйте' : 'Готово к работе');
+  setStage(finish ? 'сборка модели' : 'скан остановлен');
+  setHint(finish ? 'Сборка модели…' : 'Готово к работе', finish ? 'is-busy' : '');
   if (finish && scan.worker) { setHint('Сборка модели…', 'is-busy'); scan.worker.postMessage({ type: 'finish' }); }
 }
 
@@ -527,9 +484,10 @@ function handleFrame(frame: DepthFrame): void {
   const now = performance.now();
   if (now - scan.previewAt >= 100) {
     scan.previewAt = now;
-    const st = depthStats(frame);
+    const clipped = limitDepth(frame, scan.near, scan.far);
+    const st = depthStats(clipped);
     scan.points = st.validPixels; scan.minD = st.minDepth; scan.maxD = st.maxDepth;
-    drawDepthPreview(frame); drawColorPreview(frame); updateScanStats();
+    drawDepthPreview(clipped); updateScanStats();
     $('#scanBannerSub').textContent = `${scan.frames} кадров · ${(st.meanDepth * 1000).toFixed(0)} мм`;
   }
   if (!state.scanning || state.paused || !scan.worker || scan.inFlight) return;
@@ -537,7 +495,7 @@ function handleFrame(frame: DepthFrame): void {
   // queued, preventing memory growth when processing is slower than capture.
   scan.inFlight = true;
   const speed = Number(($('#rngTurntable') as HTMLInputElement).value);
-  scan.worker.postMessage({ type: 'frame', frame, simulator: state.source === 'simulator',
+  scan.worker.postMessage({ type: 'frame', frame, simulator: false,
     mode: ($('#selTracking') as HTMLSelectElement).value,
     theta: speed * Math.PI / 180 * ((now - scan.startedAt) / 1000) });
 }
@@ -553,7 +511,7 @@ function handleScanWorker(worker: Worker, msg: any): void {
   }
   if (msg.type === 'frame') {
     scan.inFlight = false;
-    scan.frames = msg.frames;
+    scan.frames = msg.frames; scan.rms = msg.rms; scan.pairs = msg.pairs ?? 0;
     if (msg.center && !scan.centred) {
       scan.centred = true;
       const half = Number(($('#selTsdfSize') as HTMLSelectElement).value) / 2;
@@ -563,7 +521,8 @@ function handleScanWorker(worker: Worker, msg: any): void {
       ($('#btnFinish') as HTMLButtonElement).disabled = false;
     }
     ($('#btnRollback') as HTMLButtonElement).disabled = !msg.hasCheckpoint;
-    $('#trackingStatus').textContent = msg.mode === 'icp' ? (msg.lost ? 'ПОИСК · наведите на последний надёжный вид' : 'Трекинг активен · кадры проверяются') : 'Режим без проверки трекинга';
+    $('#trackingStatus').textContent = msg.mode === 'icp' ? (msg.lost ? `ПАУЗА ЗАПИСИ · ${msg.reason || 'вернитесь к последнему виду'}` : 'Положение принято · проверьте качество модели') : 'Режим без проверки трекинга';
+    $('#trackingCard').dataset.state = msg.mode === 'icp' ? (msg.lost ? 'lost' : 'tracking') : 'manual';
     if (msg.mesh?.indices.length) {
       const live: Mesh = msg.mesh; cameraToYUp(live); viewport.setMesh(live);
       const cov = coverageMap(live.positions, bounds(live.positions).center, 14, 28);
@@ -591,6 +550,8 @@ function updateScanStats(): void {
     if (el) el.textContent = v;
   };
   set('frames', String(scan.frames));
+  set('rms', scan.rms === null ? '—' : `${(scan.rms * 1000).toFixed(2)} мм`);
+  set('pairs', scan.pairs ? scan.pairs.toLocaleString('ru-RU') : '—');
   set('points', scan.points.toLocaleString('ru-RU'));
   set('min', scan.minD ? `${(scan.minD * 1000).toFixed(0)} мм` : '—');
   set('max', scan.maxD ? `${(scan.maxD * 1000).toFixed(0)} мм` : '—');
@@ -604,7 +565,6 @@ function buildModelFromScan(raw: Mesh): void {
       let mesh = raw;
       if (mesh.indices.length === 0) { toast('Пустой объём — проверьте дистанцию', 'err'); return; }
       cameraToYUp(mesh);
-      mesh = polish(mesh, { holes: 24, islands: true });
       standardize(mesh);
       const frag = addFragment(mesh, `Скан ${new Date().toLocaleTimeString('ru-RU')}`);
       state.history = []; state.hIndex = -1;
@@ -613,6 +573,7 @@ function buildModelFromScan(raw: Mesh): void {
       viewport.setCloud(null);
       viewport.frame();
       setMode('mesh');
+      setStage('модель собрана'); setHint('Проверьте размеры и дефекты перед экспортом');
       const s = analyzeMesh(mesh);
       toast(`Готово: ${s.triangles.toLocaleString('ru-RU')} треугольников`, 'ok', 4000);
     } catch (e) {
@@ -635,12 +596,9 @@ async function importFiles(files: File[]): Promise<void> {
       mesh = removeDegenerateFaces(mesh);
       computeVertexNormals(mesh);
       mesh = compactMesh(mesh);
-      const bb = bounds(mesh.positions, vertexCount(mesh));
-      // STL from a scanner is often already in mm; normalise anything huge to metres
-      if (bb.diagonal > 20) {
-        const k = 0.001;
-        for (let i = 0; i < mesh.positions.length; i++) mesh.positions[i] *= k;
-      }
+      // STL/OBJ/PLY carry no reliable length unit: use the explicit user choice.
+      const unit = ($('#selImportUnit') as HTMLSelectElement).value as LengthUnit;
+      convertCoordinates(mesh.positions, unit, 'meter');
       addFragment(mesh, f.name);
       toast(`Импортировано: ${f.name}`, 'ok');
     } catch (e) {
@@ -678,9 +636,8 @@ function doExport(): void {
   const name = ($('#exportName') as HTMLInputElement).value.trim() || 'senseforge-scan';
   const unit = ($('#selExportUnit') as HTMLSelectElement).value as 'millimeter' | 'meter' | 'centimeter';
   // Scale to the requested unit so the file carries real-world size.
-  const scale = unit === 'millimeter' ? 1000 : unit === 'centimeter' ? 100 : 1;
   const out = cloneMesh(m);
-  if (scale !== 1) for (let i = 0; i < out.positions.length; i++) out.positions[i] *= scale;
+  convertCoordinates(out.positions, 'meter', unit);
   const bytes = encodeMesh(out, fmt, unit);
   downloadBytes(bytes, `${name}.${extensionFor(fmt)}`);
   toast(`Экспорт ${name}.${extensionFor(fmt)} · ${formatBytes(bytes.length)}`, 'ok', 4000);
@@ -943,45 +900,6 @@ function onPick(p: [number, number, number]): void {
   $('#measureHint').textContent = 'Кликните две точки на модели';
 }
 
-/* ------------------------------------------------------------------ */
-/* demo scene                                                          */
-/* ------------------------------------------------------------------ */
-
-async function buildDemo(): Promise<void> {
-  const sim = simulateFrame;
-  const K = {
-    fx: (240 / 2) / Math.tan((87 * Math.PI) / 360),
-    fy: (180 / 2) / Math.tan((87 * Math.PI * (180 / 240)) / 360),
-    cx: 119.5, cy: 89.5, width: 240, height: 180,
-  };
-  const tsdf = new TSDFVolume({ resolution: 132, size: 0.62, truncation: 0.012 });
-  const steps = 30;
-  for (let s = 0; s < steps; s++) {
-    const frame = sim({ theta: (s / steps) * Math.PI * 2, intrinsics: K, frameId: s, seed: 4242 });
-    if (s === 0) {
-      const cloud = depthFrameToCloud(frame, 4);
-      const bb = bounds(cloud.positions, cloud.positions.length / 3);
-      tsdf.recenter(bb.center);
-    }
-    tsdf.integrate(frame);
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  let mesh = tsdf.extractMesh();
-  if (mesh.indices.length === 0) return;
-  cameraToYUp(mesh);
-  mesh = polish(mesh, { holes: 30, islands: true });
-  standardize(mesh);
-  addFragment(mesh, 'Демо · бюст');
-  pushHistory('демо');
-  refreshScene();
-  viewport.frame();
-  setStage('демо-модель загружена');
-}
-
-/* ------------------------------------------------------------------ */
-/* UI wiring                                                           */
-/* ------------------------------------------------------------------ */
-
 function setMode(mode: Mode): void {
   state.mode = mode;
   $$('.rail-btn[data-mode]').forEach((b) => b.classList.toggle('is-active', b.dataset.mode === mode));
@@ -1014,29 +932,36 @@ function setAccent(name: string): void {
   viewport.setBeamColor(map[name] ?? '#22d3ee');
 }
 
-function wire(): void {
-  $$('.rail-btn[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
-
-  $('#segSource').addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest('button[data-source]') as HTMLElement | null;
-    if (!btn || state.scanning) return;
-    state.source = btn.dataset.source as 'simulator' | 'daemon' | 'import';
-    if (state.source === 'daemon') {
-      ($('#selResolution') as HTMLSelectElement).value = '640x480';
-      ($('#selFps') as HTMLSelectElement).value = '30';
+function restoreCaptureSettings(): void {
+  const ids = ['depthNear', 'depthFar', 'selTsdfRes', 'selTsdfSize', 'selTracking', 'rngTurntable', 'selFps', 'selImportUnit', 'selExportUnit'];
+  try {
+    const saved = JSON.parse(localStorage.getItem('senseforge-capture-settings-v1') ?? '{}');
+    for (const id of ids) {
+      const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+      const value = saved[id];
+      if (!el || typeof value !== 'string') continue;
+      if (el instanceof HTMLSelectElement && !Array.from(el.options).some(o => o.value === value)) continue;
+      if (el instanceof HTMLInputElement && !Number.isFinite(Number(value))) continue;
+      el.value = value;
     }
-    $$('#segSource button').forEach((b) => b.classList.toggle('is-active', b === btn));
-    $('#daemonField').hidden = state.source !== 'daemon';
-    $('#importField').hidden = state.source !== 'import';
-    $('#bbSource').textContent = `источник: ${state.source === 'simulator' ? 'симулятор' : state.source === 'daemon' ? 'демон захвата' : 'файл'}`;
-  });
+  } catch { /* storage may be disabled */ }
+  const save = () => {
+    try { localStorage.setItem('senseforge-capture-settings-v1', JSON.stringify(Object.fromEntries(ids.map(id => [id, (document.getElementById(id) as HTMLInputElement | HTMLSelectElement).value])))); }
+    catch { /* settings remain usable for this session */ }
+  };
+  for (const id of ids) document.getElementById(id)?.addEventListener('change', save);
+}
+
+function wire(): void {
+  restoreCaptureSettings();
+  $$('.rail-btn[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
 
   ($('#daemonUrl') as HTMLInputElement).value = daemonUrlFromLocation() || '';
   $('#btnConnect').addEventListener('click', async () => {
     $('#captureErrorBox').hidden = true;
     setHint('Подключение к демону…', 'is-busy');
     const be = await ensureBackend();
-    if (be) { toast('Демон захвата подключён', 'ok'); setHint('Готово к работе'); }
+    if (be) { toast('Служба доступна. Сканер проверяется при запуске потока.', 'ok'); setHint('Служба доступна'); }
   });
 
   $('#btnStartScan').addEventListener('click', () => void startScan());
@@ -1051,7 +976,6 @@ function wire(): void {
   });
   $('#btnFinish').addEventListener('click', () => stopScan(true));
 
-  $('#btnImport').addEventListener('click', () => $('#fileInput').click());
   $('#btnAddFrag').addEventListener('click', () => $('#fileInput').click());
   $('#fileInput').addEventListener('change', (e) => {
     const files = Array.from((e.target as HTMLInputElement).files ?? []);
@@ -1104,7 +1028,9 @@ function wire(): void {
   $('#btnShot').addEventListener('click', exportPng);
 
   // scan panel
-  bindRange($('#rngSpeed') as HTMLInputElement, $('#rngSpeedVal'), (v) => `${v}°/с`);
+  const updateVoxel = () => { const size = Number(($('#selTsdfSize') as HTMLSelectElement).value); const res = Number(($('#selTsdfRes') as HTMLSelectElement).value); $('#voxelHint').textContent = `Шаг сетки — ${(1000 * size / res).toFixed(2)} мм. Это не точность сканирования.`; };
+  $('#selTsdfSize').addEventListener('change', updateVoxel);
+  $('#selTsdfRes').addEventListener('change', updateVoxel); updateVoxel();
   bindRange($('#rngTurntable') as HTMLInputElement, $('#rngTurntableVal'), (v) => `${v > 0 ? '' : '−'}${Math.abs(v)}°/с`);
   const syncTracking = () => {
     const mode = ($('#selTracking') as HTMLSelectElement).value;
@@ -1119,7 +1045,7 @@ function wire(): void {
   bindRange($('#rngOutlier') as HTMLInputElement, $('#rngOutlierVal'), (v) => `${(v / 10).toFixed(1)}σ`);
   bindRange($('#rngIcpDist') as HTMLInputElement, $('#rngIcpDistVal'), (v) => `${v} мм`);
 
-  for (const id of ['swRotate', 'swNoise', 'swDropout', 'swCutKeep', 'swCutCap', 'swTurntable', 'swCloudDepth', 'swEco']) {
+  for (const id of ['swCutKeep', 'swCutCap', 'swTurntable', 'swCloudDepth', 'swEco']) {
     const el = $(`#${id}`);
     el.addEventListener('click', () => {
       const on = !el.classList.contains('is-on');
@@ -1190,14 +1116,17 @@ function wire(): void {
   });
   $('#btnProbeUsb').addEventListener('click', async () => {
     const list = $('#usbList');
-    list.innerHTML = '<li class="empty">Опрос…</li>';
-    const devs = await probeWebUSB();
-    if (devs.length === 0) {
-      list.innerHTML = '<li class="empty">Устройства не найдены. Подключите Sense 2 и разрешите доступ в Chrome ( chrome://flags → WebUSB ). Для захвата всё равно нужен демон.</li>';
-      return;
+    list.textContent = 'Проверяем службу…';
+    const target = ($('#daemonUrl') as HTMLInputElement).value.trim() || daemonUrlFromLocation();
+    const base = target ? target.replace(/^ws/, 'http').replace(/\/$/, '') : '/daemon';
+    try {
+      const res = await fetch(base + '/api/health', { signal: AbortSignal.timeout(2500) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      list.textContent = data.backend ? `Служба отвечает · источник: ${data.backend}` : 'Служба отвечает. Сканер будет проверен при начале захвата.';
+    } catch {
+      list.textContent = 'Служба недоступна. Проверьте окно SenseForge capture и повторите запуск ярлыка.';
     }
-    list.innerHTML = devs.map((d) =>
-      `<li><b>${escapeHtml(d.name)}</b><span class="mono">${d.usb?.vendorId.toString(16)}:${d.usb?.productId.toString(16)}${d.serial ? ' · ' + escapeHtml(d.serial) : ''}</span></li>`).join('');
   });
 
   // help
@@ -1235,13 +1164,8 @@ function helpHtml(): string {
     <ol>
       <li>На ПК с Windows 10/11 запустите <code>python daemon/senseforge_daemon.py</code>.</li>
       <li>Подключите Sense 2 в <b>USB 3.0</b> (синий порт). Демон попробует открыть поток через librealsense и pyrealsense2; совместимость устройства нужно проверить.</li>
-      <li>Здесь выберите источник «Sense 2», укажите адрес <code>ws://&lt;ip-ПК&gt;:8765</code> и нажмите «Связать».</li>
+      <li>Нажмите «Связать», затем «Начать сканирование». Убедитесь, что в поле глубины виден объект.</li>
       <li>При потере трекинга наведите сканер на последний надёжный вид. Ненадёжные кадры не добавляются; при ошибке можно откатиться к контрольной точке.</li>
-    </ol>
-    <h4>Без сканера</h4>
-    <ol>
-      <li>Источник «Симулятор» показывает весь pipeline: кадры глубины → TSDF-фьюжн → сетка → экспорт.</li>
-      <li>Источник «Файл» открывает готовые PLY / OBJ / STL из любого другого софта.</li>
     </ol>
     <h4>Горячие клавиши</h4>
     <p><kbd>Space</kbd> старт/пауза · <kbd>F</kbd> вписать · <kbd>W</kbd> каркас · <kbd>T</kbd> вращение · <kbd>M</kbd> линейка · <kbd>Ctrl</kbd>+<kbd>Z</kbd> отмена</p>
@@ -1275,20 +1199,12 @@ async function boot(): Promise<void> {
   viewport.setPicking(false);
   viewport.frame();
 
-  // Reveal immediately so the shell is never a blank page, then stream the demo in.
+  // Reveal an empty workspace: never fabricate a preview model.
   $('#app').classList.add('is-ready');
   $('#app').setAttribute('aria-hidden', 'false');
   setTimeout(() => $('#splash').classList.add('is-done'), 260);
 
-  setHint('Строим демо-модель…', 'is-busy');
-  try {
-    await Promise.race([buildDemo(), new Promise((r) => setTimeout(r, 9000))]);
-    setHint('Готово к работе');
-    toast('Демо-модель готова. Подключите Sense 2 или начните свой скан.', 'ok', 5200);
-  } catch (e) {
-    setHint('Демо не удалось построить', 'is-error');
-    toast(`Демо: ${(e as Error).message}`, 'warn');
-  }
+  setHint('Подключите сканер Sense 2 и начните сканирование');
   viewport.frame();
   updateMeshStats();
 }
