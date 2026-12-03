@@ -19,10 +19,9 @@ import {
 import {
   coverageMap, fillHoles, laplacianSmooth,
   meshToCloud, planeCut, quadricDecimate, statisticalOutliers, voxelDownsample, filterCloud,
-  estimateNormals,
 } from '@core/processing';
 import {
-  TSDFVolume, cameraToYUp, depthFrameToCloud, depthStats, turntablePose,
+  TSDFVolume, cameraToYUp, depthFrameToCloud, depthStats,
   type DepthFrame,
 } from '@core/reconstruction';
 import {
@@ -34,7 +33,6 @@ import {
   type ExportFormat,
 } from '@core/io';
 import { icpRegister } from '@core/icp';
-import { TrackingGate, plausibleTracking, snapshotVolume, restoreVolume, type VolumeSnapshot } from '@core/scan-safety';
 import { simulateFrame } from '@core/simulator';
 
 /* ------------------------------------------------------------------ */
@@ -62,7 +60,9 @@ const state = {
 };
 
 const scan = {
-  tsdf: null as TSDFVolume | null,
+  worker: null as Worker | null,
+  inFlight: false,
+  previewAt: 0,
   frames: 0,
   points: 0,
   minD: 0,
@@ -71,15 +71,7 @@ const scan = {
   cloud: null as PointCloud | null,
   startedAt: 0,
   busy: false,
-  /** vertical turntable axis (camera-space x, z) learned from the first frame */
-  axis: [0, 0],
-  /** frame-to-frame ICP state (real sensor, handheld mode) */
-  lastCloud: null as PointCloud | null,
-  lastPose: null as Float64Array | null,
-  lastDelta: null as Float64Array | null,
-  lostTracking: 0,
-  gate: new TrackingGate(),
-  checkpoints: [] as VolumeSnapshot[],
+
 };
 
 let viewport: Viewport;
@@ -454,14 +446,21 @@ async function startScan(): Promise<void> {
 
   const res = Number(($('#selTsdfRes') as HTMLSelectElement).value);
   const size = Number(($('#selTsdfSize') as HTMLSelectElement).value);
-  scan.tsdf = new TSDFVolume({ resolution: res, size, truncation: Math.max(0.006, (size / res) * 2.6) });
+  scan.worker?.terminate();
+  scan.worker = new Worker(new URL('./scan-worker.ts', import.meta.url), { type: 'module' });
+  scan.inFlight = false;
+  scan.previewAt = 0;
   scan.frames = 0;
-  scan.lastCloud = null;
-  scan.lastPose = null;
-  scan.lastDelta = null;
-  scan.lostTracking = 0;
-  scan.gate.reset();
-  scan.checkpoints = [];
+  const worker = scan.worker;
+  worker.onmessage = (event: MessageEvent) => handleScanWorker(worker, event.data);
+  worker.onerror = () => {
+    if (scan.worker !== worker) return;
+    scan.inFlight = false;
+    $('#captureError').textContent = 'Ошибка обработки кадров. Сканирование остановлено; проверьте память браузера.';
+    $('#captureErrorBox').hidden = false;
+    stopScan(false);
+  };
+  worker.postMessage({ type: 'init', res, size });
   $('#trackingStatus').textContent = 'Ожидание первого кадра';
   ($('#btnRollback') as HTMLButtonElement).disabled = true;
   scan.points = 0;
@@ -472,7 +471,7 @@ async function startScan(): Promise<void> {
 
   const cfg = currentStreamCfg();
   await be.start(cfg);
-  if (be.state !== 'streaming') { toast('Не удалось запустить поток — подробности в панели сканирования.', 'err', 6000); return; }
+  if (be.state !== 'streaming') { scan.worker?.terminate(); scan.worker = null; toast('Не удалось запустить поток — подробности в панели сканирования.', 'err', 6000); return; }
   if (be instanceof SimulatorBackend) {
     be.rotating = ($('#swRotate') as HTMLElement).classList.contains('is-on');
     be.noise = ($('#swNoise') as HTMLElement).classList.contains('is-on') ? 0.0011 : 0.00005;
@@ -499,7 +498,7 @@ async function startScan(): Promise<void> {
 function togglePause(): void {
   if (!state.scanning) return;
   state.paused = !state.paused;
-  if (!state.paused && state.source === 'daemon' && ($('#selTracking') as HTMLSelectElement).value === 'icp') scan.gate.accept(false);
+  if (!state.paused && state.source === 'daemon' && ($('#selTracking') as HTMLSelectElement).value === 'icp') scan.worker?.postMessage({ type: 'pause-resume' });
   if (backend instanceof SimulatorBackend) backend.setRotation(!state.paused && ($('#swRotate') as HTMLElement).classList.contains('is-on'));
   // Keep the stream alive for preview while paused; never integrate paused frames.
   if (state.paused && state.source === 'daemon' && ($('#selTracking') as HTMLSelectElement).value === 'turntable') toast('На паузе стол должен продолжать вращаться с заданной скоростью; иначе завершите скан.', 'warn', 6000);
@@ -507,55 +506,6 @@ function togglePause(): void {
   $('#btnPauseScan').textContent = state.paused ? 'Продолжить' : 'Пауза';
   setHint(state.paused ? 'Пауза' : 'Сканирование…', state.paused ? '' : 'is-busy');
   toast(state.paused ? 'Пауза' : 'Продолжаем', '', 1400);
-}
-
-/** Camera pose for a real sensor without built-in tracking. */
-function realSensorPose(frame: DepthFrame): Float64Array | null {
-  const mode = ($('#selTracking') as HTMLSelectElement | null)?.value ?? 'static';
-  if (mode === 'turntable') {
-    const degPerSec = Number(($('#rngTurntable') as HTMLInputElement | null)?.value ?? 0);
-    const theta = ((degPerSec * Math.PI) / 180) * ((performance.now() - scan.startedAt) / 1000);
-    $('#trackingStatus').textContent = 'Стол · скорость задаётся вручную, трекинг не проверяется';
-    return turntablePose(theta, scan.axis[0], scan.axis[1]);
-  }
-  if (mode === 'icp') {
-    const cloud = depthFrameToCloud(frame, 3);
-    const n = cloud.positions.length / 3;
-    if (n < 400) {
-      scan.gate.accept(false);
-      $('#trackingStatus').textContent = 'Мало точек · модель заморожена';
-      return null;
-    }
-    if (scan.lastCloud && scan.lastPose) {
-      const wasLost = scan.gate.lost;
-      const res = icpRegister(cloud, scan.lastCloud, {
-        iterations: 12, maxDistance: 0.08, trim: 0.8,
-        initial: wasLost ? undefined : scan.lastDelta ?? undefined,
-      });
-      if (!scan.gate.accept(plausibleTracking(res, n))) {
-        scan.lastDelta = null;
-        $('#trackingStatus').textContent = 'ПОИСК · наведите на последний надёжный вид';
-        if (!wasLost) toast('Трекинг потерян. Модель заморожена — вернитесь к последнему виду.', 'warn', 6000);
-        return null;
-      }
-      const d = res.matrix, P = scan.lastPose;
-      const M = new Float64Array(16);
-      for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++)
-        M[r * 4 + c] = P[r * 4] * d[c] + P[r * 4 + 1] * d[4 + c] + P[r * 4 + 2] * d[8 + c] + P[r * 4 + 3] * d[12 + c];
-      scan.lastPose = M;
-      scan.lastDelta = Float64Array.from(d);
-      if (wasLost) toast('Трекинг восстановлен по последнему виду', 'ok');
-    } else {
-      scan.lastPose = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-    }
-    const bb = bounds(cloud.positions, n);
-    cloud.normals = estimateNormals(cloud, 14, [bb.center[0], bb.center[1], bb.center[2] - bb.diagonal]);
-    scan.lastCloud = cloud;
-    $('#trackingStatus').textContent = 'Трекинг активен · кадры проверяются';
-    return scan.lastPose;
-  }
-  $('#trackingStatus').textContent = 'Статичный вид · трекинг не проверяется';
-  return new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 }
 
 function stopScan(finish: boolean): void {
@@ -570,85 +520,68 @@ function stopScan(finish: boolean): void {
   viewport.setBeam(false);
   setStage(finish ? 'модель собрана' : 'скан остановлен');
   setHint(finish ? 'Модель готова — отредактируйте и экспортируйте' : 'Готово к работе');
-  if (finish) buildModelFromScan();
+  if (finish && scan.worker) { setHint('Сборка модели…', 'is-busy'); scan.worker.postMessage({ type: 'finish' }); }
 }
 
 function handleFrame(frame: DepthFrame): void {
-  const st = depthStats(frame);
-  scan.points = st.validPixels;
-  scan.minD = st.minDepth;
-  scan.maxD = st.maxDepth;
-
-  drawDepthPreview(frame);
-  drawColorPreview(frame);
-  updateScanStats();
-
-  const arc = $('#ringArc') as unknown as SVGCircleElement;
-  const total = 97.4;
-  const t = state.source === 'simulator'
-    ? ((performance.now() - scan.startedAt) / 1000) * 0.32 / (Math.PI * 2)
-    : Math.min(0.98, scan.frames / 220);
-  arc.style.strokeDashoffset = String(total * (1 - Math.min(1, Math.max(0.02, t))));
-  $('#scanBannerSub').textContent = `${scan.frames} кадров · ${(st.meanDepth * 1000).toFixed(0)} мм · ${scan.frames ? ((performance.now() - scan.startedAt) / 1000).toFixed(1) : '0.0'} с`;
-
-  if (!state.scanning || state.paused || !scan.tsdf) return;
-
-  if (!scan.centred && st.validPixels > 400) {
-    const cloud = depthFrameToCloud(frame, 3);
-    const bb = bounds(cloud.positions, cloud.positions.length / 3);
-    scan.tsdf.recenter([bb.center[0], bb.center[1], bb.center[2]]);
-    scan.axis = [bb.center[0], bb.center[2]];
-    scan.centred = true;
-    const half = scan.tsdf.size / 2;
-    viewport.camera.position.set(bb.center[0] + half * 1.5, bb.center[1] + half * 1.1, bb.center[2] + half * 1.6);
-    viewport.controls.target.set(bb.center[0], bb.center[1], bb.center[2]);
-    viewport.controls.update();
-    ($('#btnFinish') as HTMLButtonElement).disabled = false;
+  const now = performance.now();
+  if (now - scan.previewAt >= 100) {
+    scan.previewAt = now;
+    const st = depthStats(frame);
+    scan.points = st.validPixels; scan.minD = st.minDepth; scan.maxD = st.maxDepth;
+    drawDepthPreview(frame); drawColorPreview(frame); updateScanStats();
+    $('#scanBannerSub').textContent = `${scan.frames} кадров · ${(st.meanDepth * 1000).toFixed(0)} мм`;
   }
-  if (!scan.centred) return;
+  if (!state.scanning || state.paused || !scan.worker || scan.inFlight) return;
+  // At most one frame can be in flight. New frames are dropped rather than
+  // queued, preventing memory growth when processing is slower than capture.
+  scan.inFlight = true;
+  const speed = Number(($('#rngTurntable') as HTMLInputElement).value);
+  scan.worker.postMessage({ type: 'frame', frame, simulator: state.source === 'simulator',
+    mode: ($('#selTracking') as HTMLSelectElement).value,
+    theta: speed * Math.PI / 180 * ((now - scan.startedAt) / 1000) });
+}
 
-  // Simulator frames carry their own pose (turntable). For a real sensor the
-  // pose comes from the selected tracking mode.
-  let pose: Float64Array | undefined;
-  if (state.source !== 'simulator') {
-    const p = realSensorPose(frame);
-    if (p === null) return; // tracking lost: this frame cannot be placed
-    pose = p ?? undefined;
+function handleScanWorker(worker: Worker, msg: any): void {
+  if (scan.worker !== worker) return;
+  if (msg.type === 'error') {
+    scan.inFlight = false;
+    $('#captureError').textContent = `Ошибка обработки: ${msg.message}`;
+    $('#captureErrorBox').hidden = false;
+    if (state.scanning) stopScan(false);
+    return;
   }
-  scan.tsdf.integrate(frame, pose);
-  scan.frames++;
-  if (scan.frames === 1 || scan.frames % 15 === 0) {
-    scan.checkpoints.push(snapshotVolume(scan.tsdf));
-    if (scan.checkpoints.length > 2) scan.checkpoints.shift();
-    ($('#btnRollback') as HTMLButtonElement).disabled = false;
-  }
-  updateScanStats();
-
-  const every = scan.tsdf.res >= 160 ? 10 : 6;
-  if (scan.frames % every === 0 && !scan.busy) {
-    scan.busy = true;
-    setTimeout(() => {
-      try {
-        const live = scan.tsdf!.extractMesh();
-        if (live.indices.length > 0) {
-          cameraToYUp(live);
-          viewport.setMesh(live);
-          const cov = coverageMap(live.positions, bounds(live.positions).center, 14, 28);
-          $('#hudCoverage').textContent = `${cov.percent.toFixed(0)}%`;
-          drawGlobe(cov.cells, cov.rings, cov.sectors);
-          $('#hudFrames').textContent = String(scan.frames);
-          $('#pillTris').textContent = `${compact(live.indices.length / 3)} △`;
-        }
-      } finally {
-        scan.busy = false;
-      }
-    }, 0);
-  }
-
-  if (!scan.cloud && frame.color) {
-    scan.cloud = depthFrameToCloud(frame, 2);
-    cameraToYUp({ positions: scan.cloud.positions, indices: new Uint32Array(0) });
-    viewport.setCloud(scan.cloud, 'rgb');
+  if (msg.type === 'frame') {
+    scan.inFlight = false;
+    scan.frames = msg.frames;
+    if (msg.center && !scan.centred) {
+      scan.centred = true;
+      const half = Number(($('#selTsdfSize') as HTMLSelectElement).value) / 2;
+      const c = msg.center;
+      viewport.camera.position.set(c[0] + half * 1.5, c[1] + half * 1.1, c[2] + half * 1.6);
+      viewport.controls.target.set(c[0], c[1], c[2]); viewport.controls.update();
+      ($('#btnFinish') as HTMLButtonElement).disabled = false;
+    }
+    ($('#btnRollback') as HTMLButtonElement).disabled = !msg.hasCheckpoint;
+    $('#trackingStatus').textContent = msg.mode === 'icp' ? (msg.lost ? 'ПОИСК · наведите на последний надёжный вид' : 'Трекинг активен · кадры проверяются') : 'Режим без проверки трекинга';
+    if (msg.mesh?.indices.length) {
+      const live: Mesh = msg.mesh; cameraToYUp(live); viewport.setMesh(live);
+      const cov = coverageMap(live.positions, bounds(live.positions).center, 14, 28);
+      $('#hudCoverage').textContent = `${cov.percent.toFixed(0)}%`;
+      drawGlobe(cov.cells, cov.rings, cov.sectors);
+      $('#pillTris').textContent = `${compact(live.indices.length / 3)} △`;
+    }
+    updateScanStats();
+  } else if (msg.type === 'rollback') {
+    scan.frames = msg.frames; updateScanStats();
+    ($('#btnRollback') as HTMLButtonElement).disabled = true;
+    $('#trackingStatus').textContent = 'Откат выполнен · соберите сохранённую модель';
+    if (msg.mesh) { cameraToYUp(msg.mesh); viewport.setMesh(msg.mesh); }
+    toast('Откат выполнен. Скан остановлен: можно собрать модель.', 'ok', 5000);
+  } else if (msg.type === 'finish') {
+    worker.terminate(); scan.worker = null;
+    if (!msg.mesh) { toast('Слишком мало кадров — нужно минимум 3', 'warn'); return; }
+    buildModelFromScan(msg.mesh);
   }
 }
 
@@ -664,15 +597,11 @@ function updateScanStats(): void {
   $('#hudFrames').textContent = String(scan.frames);
 }
 
-function buildModelFromScan(): void {
-  if (!scan.tsdf || scan.frames < 3) {
-    toast('Слишком мало кадров — нужно минимум 3', 'warn');
-    return;
-  }
+function buildModelFromScan(raw: Mesh): void {
   setHint('Сборка модели…', 'is-busy');
   setTimeout(() => {
     try {
-      let mesh = scan.tsdf!.extractMesh();
+      let mesh = raw;
       if (mesh.indices.length === 0) { toast('Пустой объём — проверьте дистанцию', 'err'); return; }
       cameraToYUp(mesh);
       mesh = polish(mesh, { holes: 24, islands: true });
@@ -1115,19 +1044,10 @@ function wire(): void {
   $('#btnPauseScan').addEventListener('click', togglePause);
   $('#btnStop').addEventListener('click', () => stopScan(false));
   $('#btnRollback').addEventListener('click', () => {
-    if (!scan.tsdf || !scan.checkpoints.length) return;
-    const checkpoint = scan.checkpoints.length > 1 && scan.checkpoints[scan.checkpoints.length - 1].frames === scan.frames
-      ? scan.checkpoints[0] : scan.checkpoints[scan.checkpoints.length - 1];
-    stopScan(false); // never resume with a pose from after the restored volume
-    restoreVolume(scan.tsdf, checkpoint);
-    scan.frames = checkpoint.frames;
-    scan.checkpoints = [];
+    if (!scan.worker) return;
+    stopScan(false);
     ($('#btnRollback') as HTMLButtonElement).disabled = true;
-    $('#trackingStatus').textContent = 'Откат выполнен · соберите сохранённую модель';
-    updateScanStats();
-    const live = scan.tsdf.extractMesh();
-    cameraToYUp(live); viewport.setMesh(live);
-    toast('Откат выполнен. Скан остановлен: можно собрать модель.', 'ok', 5000);
+    scan.worker.postMessage({ type: 'rollback' });
   });
   $('#btnFinish').addEventListener('click', () => stopScan(true));
 
