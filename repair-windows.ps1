@@ -24,7 +24,7 @@ try {
     $source = @(Get-ChildItem (Join-Path $tmp 'source') -Directory)
     if ($source.Count -ne 1 -or -not (Test-Path (Join-Path $source[0].FullName 'src\main.ts'))) { throw 'Invalid source archive.' }
     # Only managed application files are overwritten; venvs, projects and other user files remain intact.
-    foreach ($item in @('daemon','public','src','index.html','package.json','package-lock.json','tsconfig.json','vite.config.ts','vitest.config.ts','start-windows.cmd')) {
+    foreach ($item in @('daemon','public','src','index.html','package.json','package-lock.json','tsconfig.json','vite.config.ts','vitest.config.ts','start-windows.cmd','desktop','install-desktop.cmd','install-desktop.ps1')) {
         Copy-Item -Path (Join-Path $source[0].FullName $item) -Destination $dest -Recurse -Force
     }
     Push-Location $dest

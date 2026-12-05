@@ -13,6 +13,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 4173,
     allowedHosts: true,
+    proxy: { '/daemon': { target: 'http://127.0.0.1:8765', changeOrigin: true, ws: true, rewrite: (p) => p.replace(/^\/daemon/, '') } },
   },
   build: {
     target: 'es2022',

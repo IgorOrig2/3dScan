@@ -167,6 +167,8 @@ export class DaemonBackend extends ScannerBackend {
   private frameBytes = 0;
   private frames = 0;
   private t0 = 0;
+  private generation = 0;
+  private cancelPending: (() => void) | null = null;
 
   async connect(url?: string): Promise<DeviceInfo | null> {
     const target = url || daemonUrlFromLocation();
@@ -186,53 +188,49 @@ export class DaemonBackend extends ScannerBackend {
     }
   }
 
-  private openSocket(): Promise<WebSocket> {
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(wsUrlFromHttp(this.url));
-      ws.binaryType = 'arraybuffer';
-      const to = setTimeout(() => { try { ws.close(); } catch { /* noop */ } reject(new Error('timeout')); }, 5000);
-      ws.onopen = () => { clearTimeout(to); resolve(ws); };
-      ws.onerror = () => { clearTimeout(to); reject(new Error('socket error')); };
-    });
-  }
-
   async start(cfg: StreamConfig): Promise<void> {
     this.stop();
+    const generation = this.generation;
     this.cfg = cfg;
     this.setState('connecting');
-    let ws: WebSocket;
-    try {
-      ws = await this.openSocket();
-    } catch (e) {
-      this.setState('error', `Cannot open stream: ${(e as Error).message}`);
-      return;
-    }
-    this.ws = ws;
-    this.frames = 0;
-    this.frameBytes = 0;
-    this.t0 = performance.now();
-    // A WebSocket opening is not a successful camera start. Wait for the
-    // daemon's explicit acknowledgement AND an actual valid depth frame.
+    this.frames = 0; this.frameBytes = 0; this.t0 = performance.now();
     return new Promise<void>((resolve) => {
-      let settled = false, started = false, gotFrame = false;
-      const timer = setTimeout(() => fail('Нет кадров глубины за 20 секунд. Проверьте USB 3, режим камеры и окно службы.'), 20000);
-      const fail = (message: string) => {
-        if (settled) { this.setState('error', message); return; }
-        settled = true;
-        clearTimeout(timer);
-        this.setState('error', message);
-        this.stop();
-        resolve();
+      let ws: WebSocket;
+      try { ws = new WebSocket(wsUrlFromHttp(this.url)); }
+      catch { this.setState('error', 'Не удалось открыть соединение со службой.'); resolve(); return; }
+      this.ws = ws;
+      ws.binaryType = 'arraybuffer';
+      let settled = false, started = false, gotFrame = false, active = true;
+      let timer: ReturnType<typeof setTimeout>;
+      const settle = () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); resolve();
       };
+      const fail = (message: string) => {
+        if (!active || generation !== this.generation) return;
+        active = false;
+        this.setState('error', message);
+        if (this.ws === ws) this.ws = null;
+        clearTimeout(timer); this.cancelPending = null;
+        try { ws.close(); } catch { /* already closed */ }
+        settle();
+      };
+      this.cancelPending = () => { active = false; clearTimeout(timer); settle(); };
+      timer = setTimeout(() => fail('Нет кадров глубины за 20 секунд. Проверьте USB 3, режим камеры и окно службы.'), 20000);
       const ready = () => {
-        if (!settled && started && gotFrame) {
-          settled = true;
-          clearTimeout(timer);
-          this.setState('streaming');
-          resolve();
+        if (!settled && started && gotFrame && active && generation === this.generation) {
+          this.setState('streaming'); settle();
+          timer = setTimeout(() => fail('Поток остановился: кадры глубины не поступают. Можно собрать уже принятые кадры.'), 10000);
         }
       };
+      ws.onopen = () => {
+        if (!active || generation !== this.generation) { try { ws.close(); } catch { /* noop */ } return; }
+        try { ws.send(JSON.stringify({ type: 'start', width: cfg.width, height: cfg.height, fps: cfg.fps })); }
+        catch { fail('Не удалось отправить команду запуска службе.'); }
+      };
+      ws.onerror = () => fail('Ошибка соединения со службой захвата.');
       ws.onmessage = (ev) => {
+        if (!active || generation !== this.generation) return;
         if (typeof ev.data === 'string') {
           try {
             const msg = JSON.parse(ev.data);
@@ -244,25 +242,24 @@ export class DaemonBackend extends ScannerBackend {
           } catch { /* ignore malformed status */ }
           return;
         }
-        const frame = decodeDaemonFrame(ev.data as ArrayBuffer);
+        if (!(ev.data instanceof ArrayBuffer)) return;
+        const frame = decodeDaemonFrame(ev.data);
         if (!frame) return;
-        gotFrame = true;
-        ready();
-        this.frames++;
-        this.frameBytes += (ev.data as ArrayBuffer).byteLength;
+        gotFrame = true; ready();
+        if (settled && active) {
+          clearTimeout(timer);
+          timer = setTimeout(() => fail('Поток остановился: кадры глубины не поступают. Можно собрать уже принятые кадры.'), 10000);
+        }
+        this.frames++; this.frameBytes += ev.data.byteLength;
         const el = (performance.now() - this.t0) / 1000;
         this.events.onFrame(frame);
         this.events.onTelemetry({ frames: this.frames, fps: +(this.frames / Math.max(el, 0.001)).toFixed(1),
           throughput: `${((this.frameBytes / Math.max(el, 0.001)) / 1048576).toFixed(2)} MB/s` });
       };
       ws.onclose = () => {
-        if (this.ws !== ws) return;
-        this.ws = null;
-        if (!settled) fail('Соединение со службой прервано до получения кадра.');
-        else if (this.state === 'streaming') this.setState('error', 'Поток прерван. Проверьте окно службы захвата.');
+        if (!active || generation !== this.generation) return;
+        fail(settled ? 'Поток прерван. Проверьте окно службы захвата.' : 'Соединение со службой прервано до получения кадра.');
       };
-      try { ws.send(JSON.stringify({ type: 'start', width: cfg.width, height: cfg.height, fps: cfg.fps })); }
-      catch { fail('Не удалось отправить команду запуска службе.'); }
     });
   }
 
@@ -274,6 +271,8 @@ export class DaemonBackend extends ScannerBackend {
   }
 
   stop(): void {
+    this.generation++;
+    this.cancelPending?.(); this.cancelPending = null;
     if (this.ws) {
       try { this.ws.send(JSON.stringify({ type: 'stop' })); } catch { /* noop */ }
       try { this.ws.close(); } catch { /* noop */ }
@@ -302,6 +301,9 @@ export function decodeDaemonFrame(buf: ArrayBuffer): DepthFrame | null {
   const cx = dv.getFloat32(32, true);
   const cy = dv.getFloat32(36, true);
 
+  if (!width || !height || width > 4096 || height > 4096 || width * height > 4_194_304 ||
+      !Number.isFinite(fx) || !Number.isFinite(fy) || fx <= 0 || fy <= 0 ||
+      !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
   const depthCount = width * height;
   const depthBytes = depthCount * 2;
   if (buf.byteLength < DAEMON_HEADER_BYTES + depthBytes) return null;
@@ -380,8 +382,8 @@ export function daemonUrlFromLocation(): string {
   const params = new URLSearchParams(window.location.search);
   const explicit = params.get('daemon');
   if (explicit) return explicit.replace(/\/$/, '');
-  if (window.location.port === '5173' || window.location.port === '4173') return '';
-  return `${window.location.protocol}//${window.location.hostname}:8765`;
+  // Both Vite and the Windows shell proxy the daemon at the same origin.
+  return '';
 }
 
 function httpApiBase(url: string): string {

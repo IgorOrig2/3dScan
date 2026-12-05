@@ -74,8 +74,16 @@ const scan = {
   cloud: null as PointCloud | null,
   startedAt: 0,
   busy: false,
-
+  starting: false,
 };
+
+function setCaptureBusy(busy: boolean): void {
+  scan.busy = busy;
+  ($('#btnStartScan') as HTMLButtonElement).disabled = busy;
+  ($('#btnConnect') as HTMLButtonElement).disabled = busy || state.scanning;
+  ($('#btnStop') as HTMLButtonElement).disabled = busy;
+  ($('#btnFinish') as HTMLButtonElement).disabled = busy || !scan.worker || scan.frames < 3;
+}
 
 let components: { mesh: Mesh; groups: Uint32Array[]; enabled: boolean[] } | null = null;
 let viewport: Viewport;
@@ -418,7 +426,12 @@ async function ensureBackend(): Promise<ScannerBackend | null> {
 const scannerEvents = {
   onFrame: (frame: DepthFrame) => handleFrame(frame),
   onState: (s: BackendState, detail?: string) => {
-    if (s === 'error') { const msg = detail ?? 'Ошибка устройства'; setPill('error', 'ошибка'); setHint(msg, 'is-error'); $('#captureError').textContent = msg; $('#captureErrorBox').hidden = false; }
+    if (s === 'error') {
+      const msg = detail ?? 'Ошибка устройства';
+      if (state.scanning) stopScan(false);
+      setPill('error', 'ошибка'); setHint(msg, 'is-error');
+      $('#captureError').textContent = msg; $('#captureErrorBox').hidden = false;
+    }
     else if (s === 'streaming') setPill('streaming', 'поток активен');
     else if (s === 'ready') setPill('ready', 'готов');
     else if (s === 'connecting') setPill('connecting', 'подключение…');
@@ -430,12 +443,16 @@ const scannerEvents = {
 };
 
 async function startScan(): Promise<void> {
+  if (scan.busy) return;
   if (state.scanning) { togglePause(); return; }
+  if (scan.worker && scan.frames > 0 && !window.confirm('Новый скан заменит несобранные данные предыдущего. Продолжить?')) return;
   $('#captureErrorBox').hidden = true;
   const near = Number(($('#depthNear') as HTMLInputElement).value) / 1000;
   const far = Number(($('#depthFar') as HTMLInputElement).value) / 1000;
   if (!Number.isFinite(near) || !Number.isFinite(far) || near < .2 || far > 3 || far <= near) { toast('Укажите диапазон глубины от 200 до 3000 мм, ближняя граница должна быть меньше дальней.', 'err', 6000); return; }
   scan.near = near; scan.far = far;
+  setCaptureBusy(true); scan.starting = true;
+  try {
   const be = await ensureBackend();
   if (!be) return;
 
@@ -452,9 +469,10 @@ async function startScan(): Promise<void> {
   worker.onerror = () => {
     if (scan.worker !== worker) return;
     scan.inFlight = false;
-    $('#captureError').textContent = 'Ошибка обработки кадров. Сканирование остановлено; проверьте память браузера.';
+    worker.terminate(); scan.worker = null;
+    stopScan(false); if (!scan.starting) setCaptureBusy(false);
+    $('#captureError').textContent = 'Ошибка обработки кадров. Сканирование остановлено; данные текущего скана недоступны.';
     $('#captureErrorBox').hidden = false;
-    stopScan(false);
   };
   worker.postMessage({ type: 'init', res, size, near, far });
   $('#trackingStatus').textContent = 'Ожидание первого кадра';
@@ -464,7 +482,6 @@ async function startScan(): Promise<void> {
   scan.centred = false;
   scan.cloud = null;
   scan.startedAt = performance.now();
-  scan.busy = false;
 
   const cfg = currentStreamCfg();
   await be.start(cfg);
@@ -485,6 +502,13 @@ async function startScan(): Promise<void> {
   viewport.setCloud(null);
   viewport.setPreset('clay');
   toast('Захват запущен', 'ok', 2000);
+  } catch (error) {
+    scan.worker?.terminate(); scan.worker = null;
+    backend?.stop();
+    const message = `Не удалось запустить сканирование: ${error instanceof Error ? error.message : String(error)}`;
+    $('#captureError').textContent = message; $('#captureErrorBox').hidden = false;
+    setHint(message, 'is-error');
+  } finally { scan.starting = false; setCaptureBusy(false); }
 }
 
 function togglePause(): void {
@@ -500,6 +524,7 @@ function togglePause(): void {
 }
 
 function stopScan(finish: boolean): void {
+  if (finish && (scan.busy || !scan.worker)) return;
   backend?.stop();
   state.scanning = false;
   state.paused = false;
@@ -511,7 +536,8 @@ function stopScan(finish: boolean): void {
   viewport.setBeam(false);
   setStage(finish ? 'сборка модели' : 'скан остановлен');
   setHint(finish ? 'Сборка модели…' : 'Готово к работе', finish ? 'is-busy' : '');
-  if (finish && scan.worker) { setHint('Сборка модели…', 'is-busy'); scan.worker.postMessage({ type: 'finish' }); }
+  if (finish && scan.worker) { setCaptureBusy(true); setHint('Сборка модели…', 'is-busy'); scan.worker.postMessage({ type: 'finish' }); }
+  else if (!scan.busy) ($('#btnConnect') as HTMLButtonElement).disabled = false;
 }
 
 function handleFrame(frame: DepthFrame): void {
@@ -541,18 +567,21 @@ function handleScanWorker(worker: Worker, msg: any): void {
     $('#captureError').textContent = `Ошибка обработки: ${msg.message}`;
     $('#captureErrorBox').hidden = false;
     if (state.scanning) stopScan(false);
+    worker.terminate(); scan.worker = null; if (!scan.starting) setCaptureBusy(false);
+    ($('#btnFinish') as HTMLButtonElement).disabled = true;
+    setHint('Ошибка обработки скана', 'is-error');
     return;
   }
   if (msg.type === 'frame') {
     scan.inFlight = false;
     scan.frames = msg.frames; scan.rms = msg.rms; scan.pairs = msg.pairs ?? 0;
+    if (!scan.busy) ($('#btnFinish') as HTMLButtonElement).disabled = scan.frames < 3;
     if (msg.center && !scan.centred) {
       scan.centred = true;
       const half = msg.size / 2;
       const c = msg.center;
       viewport.camera.position.set(c[0] + half * 1.5, -c[1] + half * 1.1, -c[2] + half * 1.6);
       viewport.controls.target.set(c[0], -c[1], -c[2]); viewport.controls.update();
-      ($('#btnFinish') as HTMLButtonElement).disabled = false;
       $('#voxelHint').textContent = `Объём ${(msg.size * 1000).toFixed(0)} мм · воксель ${(msg.size * 1000 / Number(($('#selTsdfRes') as HTMLSelectElement).value)).toFixed(2)} мм. Воксель не является точностью.`;
       if (msg.outside > 0) toast(`Часть точек первого кадра вне объёма (${msg.outside} пробных точек). Для полной сцены увеличьте объём и начните заново.`, 'warn', 9000);
     }
@@ -561,9 +590,9 @@ function handleScanWorker(worker: Worker, msg: any): void {
         ? `Вне объёма около ${(msg.outsideFraction * 100).toFixed(1)}% пробных точек текущего кадра — они не попадут в модель. Увеличьте объём и начните заново.`
         : 'Текущий кадр: не более 1% пробных точек за границами объёма. Это не проверка полноты.';
     }
-    ($('#btnRollback') as HTMLButtonElement).disabled = !msg.hasCheckpoint;
-    $('#trackingStatus').textContent = msg.mode === 'icp' ? (msg.lost ? `ПАУЗА ЗАПИСИ · ${msg.reason || 'вернитесь к последнему виду'}` : 'Положение принято · проверьте качество модели') : 'Режим без проверки трекинга';
-    $('#trackingCard').dataset.state = msg.mode === 'icp' ? (msg.lost ? 'lost' : 'tracking') : 'manual';
+    ($('#btnRollback') as HTMLButtonElement).disabled = scan.busy || !msg.hasCheckpoint;
+    $('#trackingStatus').textContent = msg.lost ? `ПАУЗА ЗАПИСИ · ${msg.reason || 'вернитесь к последнему виду'}` : msg.mode === 'icp' ? 'Положение принято · проверьте качество модели' : 'Режим без проверки трекинга';
+    $('#trackingCard').dataset.state = msg.lost ? 'lost' : msg.mode === 'icp' ? 'tracking' : 'manual';
     if (msg.mesh?.indices.length) {
       const live: Mesh = msg.mesh; cameraToYUp(live); viewport.setMesh(live);
       const cov = coverageMap(live.positions, bounds(live.positions).center, 14, 28);
@@ -573,14 +602,18 @@ function handleScanWorker(worker: Worker, msg: any): void {
     }
     updateScanStats();
   } else if (msg.type === 'rollback') {
-    scan.frames = msg.frames; updateScanStats();
+    scan.frames = msg.frames; updateScanStats(); setCaptureBusy(false);
+    ($('#btnFinish') as HTMLButtonElement).disabled = scan.frames < 3;
     ($('#btnRollback') as HTMLButtonElement).disabled = true;
     $('#trackingStatus').textContent = 'Откат выполнен · соберите сохранённую модель';
     if (msg.mesh) { cameraToYUp(msg.mesh); viewport.setMesh(msg.mesh); }
     toast('Откат выполнен. Скан остановлен: можно собрать модель.', 'ok', 5000);
   } else if (msg.type === 'finish') {
     worker.terminate(); scan.worker = null;
-    if (!msg.mesh) { toast('Слишком мало кадров — нужно минимум 3', 'warn'); return; }
+    if (!msg.mesh) {
+      setCaptureBusy(false); setStage('скан остановлен'); setHint('Недостаточно кадров для модели');
+      toast('Слишком мало кадров — нужно минимум 3', 'warn'); return;
+    }
     buildModelFromScan(msg.mesh);
   }
 }
@@ -604,7 +637,7 @@ function buildModelFromScan(raw: Mesh): void {
   setTimeout(() => {
     try {
       let mesh = raw;
-      if (mesh.indices.length === 0) { toast('Пустой объём — проверьте дистанцию', 'err'); return; }
+      if (mesh.indices.length === 0) { setHint('Пустой объём — проверьте дистанцию', 'is-error'); toast('Пустой объём — проверьте дистанцию', 'err'); return; }
       cameraToYUp(mesh);
       standardize(mesh);
       const frag = addFragment(mesh, `Скан ${new Date().toLocaleTimeString('ru-RU')}`);
@@ -618,8 +651,9 @@ function buildModelFromScan(raw: Mesh): void {
       const s = analyzeMesh(mesh);
       toast(`Готово: ${s.triangles.toLocaleString('ru-RU')} треугольников`, 'ok', 4000);
     } catch (e) {
+      setHint('Ошибка сборки модели', 'is-error');
       toast(`Ошибка сборки: ${(e as Error).message}`, 'err', 6000);
-    }
+    } finally { setCaptureBusy(false); }
   }, 60);
 }
 
@@ -1007,10 +1041,14 @@ function wire(): void {
 
   ($('#daemonUrl') as HTMLInputElement).value = daemonUrlFromLocation() || '';
   $('#btnConnect').addEventListener('click', async () => {
-    $('#captureErrorBox').hidden = true;
-    setHint('Подключение к демону…', 'is-busy');
-    const be = await ensureBackend();
-    if (be) { toast('Служба доступна. Сканер проверяется при запуске потока.', 'ok'); setHint('Служба доступна'); }
+    if (scan.busy || state.scanning) return;
+    setCaptureBusy(true);
+    try {
+      $('#captureErrorBox').hidden = true;
+      setHint('Подключение к демону…', 'is-busy');
+      const be = await ensureBackend();
+      if (be) { toast('Служба доступна. Сканер проверяется при запуске потока.', 'ok'); setHint('Служба доступна'); }
+    } finally { setCaptureBusy(false); }
   });
 
   $('#btnStartScan').addEventListener('click', () => void startScan());
@@ -1018,8 +1056,8 @@ function wire(): void {
   $('#btnPauseScan').addEventListener('click', togglePause);
   $('#btnStop').addEventListener('click', () => stopScan(false));
   $('#btnRollback').addEventListener('click', () => {
-    if (!scan.worker) return;
-    stopScan(false);
+    if (!scan.worker || scan.busy) return;
+    stopScan(false); setCaptureBusy(true);
     ($('#btnRollback') as HTMLButtonElement).disabled = true;
     scan.worker.postMessage({ type: 'rollback' });
   });
