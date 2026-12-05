@@ -100,6 +100,18 @@ describe('TSDF fusion', () => {
     expect(b.max[2]).toBeLessThan(0.32);
   });
 
+  it('does not change volume state when extracting a preview mesh', () => {
+    const tsdf = new TSDFVolume({ resolution: 32, size: .4, truncation: .02 });
+    tsdf.recenter([0, 0, .3]);
+    tsdf.integrate(planeFrame(96, 96, .3));
+    // Force an enclosed unknown voxel, which interior filling would mark solid.
+    const interior = 16 + 16*32 + 16*32*32;
+    tsdf.weight.fill(1); tsdf.known.fill(1); tsdf.weight[interior] = 0; tsdf.known[interior] = 0; tsdf.sdf[interior] = 1;
+    const sdf = tsdf.sdf.slice(), known = tsdf.known.slice(), weight = tsdf.weight.slice();
+    tsdf.extractMesh();
+    expect(tsdf.sdf).toEqual(sdf); expect(tsdf.known).toEqual(known); expect(tsdf.weight).toEqual(weight);
+  });
+
   it('fuses an orbit of sphere frames into a closed spherical shell', () => {
     const R = 0.1;
     const Z = 0.3;

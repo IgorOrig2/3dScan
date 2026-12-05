@@ -42,3 +42,27 @@ export function robustCloudCenter(cloud: PointCloud): [number, number, number] {
   }
   return result;
 }
+
+/** Robust extent of the first view. Percentile trimming ignores rare outliers;
+ * it is not segmentation, and does not promise coverage of subsequent views. */
+export function initialVolume(cloud: PointCloud, requestedSize: number): { center: [number, number, number]; size: number; outside: number } {
+  const p = cloud.positions, axes: number[][] = [[], [], []];
+  for (let i = 0; i < p.length; i += 3) {
+    if (Number.isFinite(p[i]) && Number.isFinite(p[i+1]) && Number.isFinite(p[i+2])) {
+      for (let a = 0; a < 3; a++) axes[a].push(p[i+a]);
+    }
+  }
+  if (!axes[0].length) throw new Error('Нет точек для установки объёма');
+  const center: [number, number, number] = [0,0,0]; let extent = 0;
+  for (let a = 0; a < 3; a++) {
+    const v = axes[a].sort((x,y) => x-y);
+    const low = v[Math.floor((v.length-1)*.005)], high = v[Math.ceil((v.length-1)*.995)];
+    center[a] = (low+high)/2; extent = Math.max(extent, high-low);
+  }
+  const size = requestedSize > 0 ? requestedSize : Math.max(.3, Math.min(3.5, extent * 1.2 + .04));
+  let outside = 0;
+  for (let i = 0; i < p.length; i += 3) {
+    if (Math.abs(p[i]-center[0]) > size/2 || Math.abs(p[i+1]-center[1]) > size/2 || Math.abs(p[i+2]-center[2]) > size/2) outside++;
+  }
+  return { center, size, outside };
+}

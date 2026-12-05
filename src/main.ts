@@ -35,6 +35,7 @@ import {
 import { icpRegister } from '@core/icp';
 import { limitDepth } from '@core/depth-quality';
 import { convertCoordinates, type LengthUnit } from '@core/units';
+import { componentGroups, selectedComponents } from '@core/mesh-components';
 
 /* ------------------------------------------------------------------ */
 /* tiny DOM helpers                                                    */
@@ -63,7 +64,7 @@ const scan = {
   worker: null as Worker | null,
   inFlight: false,
   previewAt: 0,
-  near: .4, far: 1.2,
+  near: .2, far: 3,
   rms: null as number | null, pairs: 0,
   frames: 0,
   points: 0,
@@ -76,6 +77,7 @@ const scan = {
 
 };
 
+let components: { mesh: Mesh; groups: Uint32Array[]; enabled: boolean[] } | null = null;
 let viewport: Viewport;
 let backend: ScannerBackend | null = null;
 let measureA: [number, number, number] | null = null;
@@ -172,11 +174,42 @@ function renderFragList(): void {
   });
 }
 
+function syncComponents(): void {
+  const mesh = activeMesh();
+  if (!mesh) { components = null; $('#componentList').textContent = 'Сначала постройте или откройте модель.'; return; }
+  if (components?.mesh !== mesh) {
+    const groups = componentGroups(mesh);
+    components = { mesh, groups, enabled: groups.map(() => true) };
+  }
+  const current = components;
+  const list = $('#componentList'); list.replaceChildren();
+  current.groups.forEach((group, i) => {
+    const label = document.createElement('label'); label.className = 'component-item';
+    const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = current.enabled[i];
+    checkbox.addEventListener('change', () => { current.enabled[i] = checkbox.checked; showSelectedComponents(); });
+    const text = document.createElement('span');
+    text.textContent = `${i === 19 ? 'Часть 20 и остальные' : `Часть ${i + 1}`} · ${(group.length / 3).toLocaleString('ru-RU')} △`;
+    label.append(checkbox, text); list.append(label);
+  });
+}
+function visibleMesh(): Mesh | null {
+  const mesh = activeMesh();
+  if (!mesh || !components || components.mesh !== mesh) return mesh;
+  if (components.enabled.every(Boolean)) return mesh;
+  return selectedComponents(mesh, components.groups, components.enabled);
+}
+function showSelectedComponents(): void {
+  const visible = visibleMesh();
+  viewport.setMesh(visible);
+  $('#expTris').textContent = ((visible?.indices.length ?? 0) / 3).toLocaleString('ru-RU');
+  $('#componentSelectionInfo').textContent = components ? `Для экспорта выбрано частей: ${components.enabled.filter(Boolean).length} из ${components.enabled.length}` : '';
+}
 function refreshScene(): void {
-  const m = activeMesh();
-  viewport.setMesh(m ?? null);
+  syncComponents();
+  showSelectedComponents();
   updateMeshStats();
   updateHud();
+  $('#expTris').textContent = ((visibleMesh()?.indices.length ?? 0) / 3).toLocaleString('ru-RU');
 }
 
 function updateMeshStats(): void {
@@ -407,7 +440,8 @@ async function startScan(): Promise<void> {
   if (!be) return;
 
   const res = Number(($('#selTsdfRes') as HTMLSelectElement).value);
-  const size = Number(($('#selTsdfSize') as HTMLSelectElement).value);
+  const sizeValue = ($('#selTsdfSize') as HTMLSelectElement).value;
+  const size = sizeValue === 'auto' ? 0 : Number(sizeValue);
   scan.worker?.terminate();
   scan.worker = new Worker(new URL('./scan-worker.ts', import.meta.url), { type: 'module' });
   scan.inFlight = false;
@@ -514,11 +548,18 @@ function handleScanWorker(worker: Worker, msg: any): void {
     scan.frames = msg.frames; scan.rms = msg.rms; scan.pairs = msg.pairs ?? 0;
     if (msg.center && !scan.centred) {
       scan.centred = true;
-      const half = Number(($('#selTsdfSize') as HTMLSelectElement).value) / 2;
+      const half = msg.size / 2;
       const c = msg.center;
-      viewport.camera.position.set(c[0] + half * 1.5, c[1] + half * 1.1, c[2] + half * 1.6);
-      viewport.controls.target.set(c[0], c[1], c[2]); viewport.controls.update();
+      viewport.camera.position.set(c[0] + half * 1.5, -c[1] + half * 1.1, -c[2] + half * 1.6);
+      viewport.controls.target.set(c[0], -c[1], -c[2]); viewport.controls.update();
       ($('#btnFinish') as HTMLButtonElement).disabled = false;
+      $('#voxelHint').textContent = `Объём ${(msg.size * 1000).toFixed(0)} мм · воксель ${(msg.size * 1000 / Number(($('#selTsdfRes') as HTMLSelectElement).value)).toFixed(2)} мм. Воксель не является точностью.`;
+      if (msg.outside > 0) toast(`Часть точек первого кадра вне объёма (${msg.outside} пробных точек). Для полной сцены увеличьте объём и начните заново.`, 'warn', 9000);
+    }
+    if (msg.outsideFraction !== null && msg.outsideFraction !== undefined) {
+      $('#volumeCoverage').textContent = msg.outsideFraction > .01
+        ? `Вне объёма около ${(msg.outsideFraction * 100).toFixed(1)}% пробных точек текущего кадра — они не попадут в модель. Увеличьте объём и начните заново.`
+        : 'Текущий кадр: не более 1% пробных точек за границами объёма. Это не проверка полноты.';
     }
     ($('#btnRollback') as HTMLButtonElement).disabled = !msg.hasCheckpoint;
     $('#trackingStatus').textContent = msg.mode === 'icp' ? (msg.lost ? `ПАУЗА ЗАПИСИ · ${msg.reason || 'вернитесь к последнему виду'}` : 'Положение принято · проверьте качество модели') : 'Режим без проверки трекинга';
@@ -630,7 +671,7 @@ function updateExportSummary(): void {
 }
 
 function doExport(): void {
-  const m = activeMesh();
+  const m = visibleMesh();
   if (!m || m.indices.length === 0) { toast('Нечего экспортировать', 'warn'); return; }
   const fmt = currentFormat();
   const name = ($('#exportName') as HTMLInputElement).value.trim() || 'senseforge-scan';
@@ -693,6 +734,7 @@ function run(label: string, fn: (m: Mesh) => Mesh): void {
   setTimeout(() => {
     try {
       frag.mesh = fn(m);
+      components = null; // edits affect the full active mesh; rebuild the selectable groups
       afterEdit(label);
     } catch (e) {
       toast(`${label}: ${(e as Error).message}`, 'err', 5000);
@@ -716,7 +758,8 @@ function opWeld(): void {
 }
 
 function opIslands(): void {
-  run('Удаление осколков', (m) => keepLargestComponent(m));
+  if (!window.confirm('Будет оставлена только самая большая связанная часть. Остальные, в том числе голова или мелкие детали, могут исчезнуть. Продолжить?')) return;
+  run('Оставить крупнейшую часть', (m) => keepLargestComponent(m));
 }
 
 function opFill(): void {
@@ -954,6 +997,12 @@ function restoreCaptureSettings(): void {
 
 function wire(): void {
   restoreCaptureSettings();
+  for (const [id, enabled] of [['componentsAll', true], ['componentsNone', false]] as const) {
+    $('#' + id).addEventListener('click', () => {
+      if (!components) return;
+      components.enabled.fill(enabled); syncComponents(); showSelectedComponents();
+    });
+  }
   $$('.rail-btn[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
 
   ($('#daemonUrl') as HTMLInputElement).value = daemonUrlFromLocation() || '';
@@ -1028,7 +1077,7 @@ function wire(): void {
   $('#btnShot').addEventListener('click', exportPng);
 
   // scan panel
-  const updateVoxel = () => { const size = Number(($('#selTsdfSize') as HTMLSelectElement).value); const res = Number(($('#selTsdfRes') as HTMLSelectElement).value); $('#voxelHint').textContent = `Шаг сетки — ${(1000 * size / res).toFixed(2)} мм. Это не точность сканирования.`; };
+  const updateVoxel = () => { const size = Number(($('#selTsdfSize') as HTMLSelectElement).value); const res = Number(($('#selTsdfRes') as HTMLSelectElement).value); $('#voxelHint').textContent = Number.isFinite(size) ? `Шаг сетки — ${(1000 * size / res).toFixed(2)} мм. Это не точность сканирования.` : 'Авто: размер определяется по первому принятому виду; шаг зависит от размера.'; };
   $('#selTsdfSize').addEventListener('change', updateVoxel);
   $('#selTsdfRes').addEventListener('change', updateVoxel); updateVoxel();
   bindRange($('#rngTurntable') as HTMLInputElement, $('#rngTurntableVal'), (v) => `${v > 0 ? '' : '−'}${Math.abs(v)}°/с`);

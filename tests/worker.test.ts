@@ -50,6 +50,26 @@ describe('bounded background scan processing', () => {
     for (let i = 0; i < 3; i++) send({ type: 'frame', frame: recovery, simulator: false, mode: 'icp', theta: 0 });
     expect(messages.filter(m => m.type === 'frame').slice(-3).map(m => m.frames)).toEqual([2, 2, 3]);
   }, 30000);
+  it('auto fits both a small foreground subject and a larger background in the final mesh', async () => {
+    vi.resetModules();
+    const messages: any[] = [];
+    const self = { postMessage: (m: unknown) => messages.push(m), onmessage: (_e: any) => {} };
+    vi.stubGlobal('self', self);
+    await import('../src/scan-worker');
+    const send = (data: any) => self.onmessage({ data });
+    const K = { width: 160, height: 120, fx: 145, fy: 145, cx: 79.5, cy: 59.5 };
+    const depth = new Float32Array(K.width * K.height).fill(1.1);
+    for (let y = 35; y < 85; y++) for (let x = 50; x < 110; x++) depth[y*K.width+x] = .55;
+    const frame = { width: K.width, height: K.height, intrinsics: K, depth, timestamp: 0, frameId: 1 };
+    send({ type: 'init', res: 64, size: 0, near: .2, far: 3 });
+    for (let i = 0; i < 3; i++) send({ type: 'frame', frame, mode: 'static', theta: 0 });
+    expect(messages.at(-1).frames).toBe(3);
+    send({ type: 'finish' });
+    const mesh = messages.at(-1).mesh;
+    expect(mesh.indices.length).toBeGreaterThan(0);
+    const z = Array.from(mesh.positions as Float32Array).filter((_, i) => i % 3 === 2);
+    expect(Math.min(...z)).toBeLessThan(.65); expect(Math.max(...z)).toBeGreaterThan(1.0);
+  });
   it('integrates in the worker and can rollback and finalize', async () => {
     vi.resetModules();
     const messages: any[] = [];
