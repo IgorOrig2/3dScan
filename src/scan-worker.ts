@@ -16,6 +16,7 @@ let trackingReason = '';
 let lastRms: number | null = null, lastPairs = 0;
 
 function poseFor(frame: DepthFrame, mode: Mode, theta: number): Float64Array | null {
+  if (mode !== 'icp') { gate.reset(); trackingReason = ''; }
   if (mode === 'turntable') return turntablePose(theta, axis[0], axis[1]);
   if (mode === 'static') return new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
   lastRms = null; lastPairs = 0;
@@ -51,9 +52,10 @@ self.onmessage = (e: MessageEvent) => {
     } else if (m.type === 'pause-resume') { gate.accept(false); lastDelta = null; }
     else if (m.type === 'frame') {
       const frame: DepthFrame = limitDepth(m.frame, near, far);
+      const enoughDepth = depthStats(frame).validPixels > 400;
       let center: [number, number, number] | null = null;
       let outside = 0;
-      if (!centered && depthStats(frame).validPixels > 400) {
+      if (!centered && enoughDepth) {
         const cloud = depthFrameToCloud(frame, 5);
         const fitted = initialVolume(cloud, requestedSize);
         center = fitted.center; outside = fitted.outside;
@@ -61,11 +63,11 @@ self.onmessage = (e: MessageEvent) => {
         volume.recenter(center); axis = [center[0], center[2]]; centered = true;
       }
       let accepted = false, outsideFraction: number | null = null;
-      if (!centered && m.mode === 'icp') {
+      if (!enoughDepth) {
         gate.accept(false); lastDelta = null;
         trackingReason = 'Мало точек в заданном диапазоне глубины';
       }
-      if (centered) {
+      if (centered && enoughDepth) {
         const pose = m.simulator ? frame.pose : poseFor(frame, m.mode, m.theta);
         if (pose !== null) {
           const transform = pose ?? new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);

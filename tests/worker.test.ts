@@ -70,6 +70,23 @@ describe('bounded background scan processing', () => {
     const z = Array.from(mesh.positions as Float32Array).filter((_, i) => i % 3 === 2);
     expect(Math.min(...z)).toBeLessThan(.65); expect(Math.max(...z)).toBeGreaterThan(1.0);
   });
+  it('does not count missing depth frames after initialisation, including static mode', async () => {
+    vi.resetModules();
+    const messages: any[] = [];
+    const self = { postMessage: (m: unknown) => messages.push(m), onmessage: (_e: any) => {} };
+    vi.stubGlobal('self', self); await import('../src/scan-worker');
+    const send = (data: any) => self.onmessage({ data });
+    const K = { width: 64, height: 48, fx: 48, fy: 48, cx: 31.5, cy: 23.5 };
+    const frame = { width: K.width, height: K.height, intrinsics: K, depth: new Float32Array(K.width*K.height).fill(.6), timestamp: 0, frameId: 1 };
+    send({ type: 'init', res: 32, size: .6, near: .2, far: 1.5 });
+    send({ type: 'frame', frame, mode: 'static', theta: 0 });
+    expect(messages.at(-1)).toMatchObject({ frames: 1, lost: false });
+    const empty = { ...frame, depth: new Float32Array(frame.depth.length) };
+    send({ type: 'frame', frame: empty, mode: 'static', theta: 0 });
+    expect(messages.at(-1)).toMatchObject({ frames: 1, lost: true });
+    send({ type: 'frame', frame, mode: 'static', theta: 0 });
+    expect(messages.at(-1)).toMatchObject({ frames: 2, lost: false });
+  });
   it('integrates in the worker and can rollback and finalize', async () => {
     vi.resetModules();
     const messages: any[] = [];
