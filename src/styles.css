@@ -764,3 +764,6 @@ input[type="range"]::-moz-range-thumb {
 .tracking-card[data-state="lost"] .tracking-dot { background:var(--rose); box-shadow:0 0 12px rgba(251,113,133,.7); }
 .tracking-card[data-state="manual"] { border-color:rgba(251,191,36,.45); }
 .tracking-card[data-state="manual"] .tracking-dot { background:var(--amber); box-shadow:none; }
+.component-list { display: grid; gap: 4px; max-height: 220px; overflow-y: auto; margin: 8px 0; }
+.component-item { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.component-item input { accent-color: var(--cyan); }

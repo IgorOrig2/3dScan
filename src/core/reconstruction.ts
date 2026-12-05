@@ -366,7 +366,7 @@ export class TSDFVolume {
    * object and is marked solid (-1). Safe to call repeatedly: `integrate`
    * ignores the previous value for voxels with zero weight.
    */
-  fillInterior(): void {
+  fillInterior(sdf = this.sdf, known = this.known): void {
     const res = this.res;
     const n = res * res * res;
     const rr = res * res;
@@ -404,7 +404,7 @@ export class TSDFVolume {
       if (z < res - 1) seed(i + rr);
     }
     for (let i = 0; i < n; i++) {
-      if (state[i] === 1) { this.sdf[i] = -1; this.known[i] = 1; }
+      if (state[i] === 1) { sdf[i] = -1; known[i] = 1; }
     }
   }
 
@@ -414,12 +414,13 @@ export class TSDFVolume {
    * the data ends, so unobserved regions come out as open holes.
    */
   extractMesh(): Mesh {
-    this.fillInterior();
+    // Interior filling is temporary: previews must not alter future fusion.
+    const f = this.sdf.slice(), extractionKnown = this.known.slice();
+    this.fillInterior(f, extractionKnown);
     const res = this.res;
     const n = res ** 3;
     const half = this.size / 2;
     const v = this.voxel;
-    const f = this.sdf;
 
     const CORNER: ReadonlyArray<readonly [number, number, number]> = [
       [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
@@ -498,7 +499,7 @@ export class TSDFVolume {
             const g = (i + o[0]) + (j + o[1]) * res + (k + o[2]) * res * res;
             gv[c] = g;
             if (f[g] < 0) allPos = false; else allNeg = false;
-            if (this.known[g] === 0) known = false;
+            if (extractionKnown[g] === 0) known = false;
           }
           // A cell touching an unobserved voxel carries no information: leaving
           // it out keeps holes open (to be closed deliberately later) instead of
