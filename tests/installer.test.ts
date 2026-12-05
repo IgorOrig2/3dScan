@@ -12,6 +12,8 @@ describe('Windows installer encoding', () => {
     const script = readFileSync(resolve(process.cwd(), 'repair-windows.ps1'));
     expect([...script.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect(script.toString('utf8')).toContain('pyrealsense2==2.50.0.3812');
+    expect(script.toString('utf8')).toContain('npm.cmd run build');
+    expect(script.toString('utf8')).toContain('sys.maxsize');
   });
   it('ships an optional desktop installer and explicit Electron download', () => {
     const ps = readFileSync(resolve(process.cwd(), 'install-desktop.ps1'));

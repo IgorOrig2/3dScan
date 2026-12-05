@@ -15,6 +15,8 @@ try {
         & py.exe -3.9 -m venv (Join-Path $dest '.venv39')
         if ($LASTEXITCODE -ne 0) { throw 'Python 3.9 x64 is required.' }
     }
+    & $python -c 'import sys; assert sys.version_info[:2] == (3, 9) and sys.maxsize > 2**32'
+    if ($LASTEXITCODE -ne 0) { throw 'The .venv39 environment must use 64-bit Python 3.9. Rename it, then run repair again.' }
     & $python -m pip install 'numpy<2' 'pyrealsense2==2.50.0.3812'
     if ($LASTEXITCODE -ne 0) { throw 'Python dependencies could not be installed.' }
     New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -31,6 +33,9 @@ try {
     try {
         & npm.cmd ci
         if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
+        # The desktop shell serves dist/, not the Vite source tree.
+        & npm.cmd run build
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the updated application.' }
     } finally { Pop-Location }
     Write-Host 'Repair complete. Starting SenseForge.' -ForegroundColor Green
     & (Join-Path $dest 'start-windows.cmd')
