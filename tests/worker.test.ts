@@ -52,6 +52,26 @@ describe('bounded background scan processing', () => {
     for (let i = 0; i < 3; i++) send({ type: 'frame', frame: recovery, simulator: false, mode: 'icp', theta: 0 });
     expect(messages.filter(m => m.type === 'frame').slice(-3).map(m => m.frames)).toEqual([2, 2, 3]);
   }, 30000);
+  it('recovers a similar but not identical simulated view without fusing flat lost frames', async () => {
+    vi.resetModules();
+    const messages: any[] = [];
+    const self = { postMessage: (m: unknown) => messages.push(m), onmessage: (_e: any) => {} };
+    vi.stubGlobal('self', self); await import('../src/scan-worker');
+    const send = (data: any) => self.onmessage({ data });
+    const K = { width: 320, height: 240, fx: 180, fy: 180, cx: 159.5, cy: 119.5 };
+    send({ type: 'init', res: 32, size: 1, near: .1, far: 1.5 });
+    const frame = simulateFrame({ theta: .3, intrinsics: K, frameId: 1, seed: 9, noise: 0 });
+    send({ type: 'frame', frame, mode: 'icp', theta: 0 });
+    const flat = { ...frame, depth: new Float32Array(K.width*K.height).fill(.5) };
+    send({ type: 'frame', frame: flat, mode: 'icp', theta: 0 });
+    expect(messages.at(-1)).toMatchObject({ frames: 1, lost: true });
+    for (let i = 0; i < 3; i++) {
+      const similar = simulateFrame({ theta: .36 + i*.001, intrinsics: K, frameId: i+3, seed: 9, noise: .0003 });
+      send({ type: 'frame', frame: similar, mode: 'icp', theta: 0 });
+    }
+    expect(messages.filter(m => m.type === 'frame').slice(-3).map(m => m.frames)).toEqual([1, 1, 2]);
+    expect(messages.at(-1).lost).toBe(false);
+  }, 30000);
   it('auto fits both a small foreground subject and a larger background in the final mesh', async () => {
     vi.resetModules();
     const messages: any[] = [];

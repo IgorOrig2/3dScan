@@ -492,7 +492,7 @@ async function startScan(): Promise<void> {
   state.paused = false;
   ($('#selTracking') as HTMLSelectElement).disabled = true;
   ($('#rngTurntable') as HTMLInputElement).disabled = true;
-  for (const id of ['depthNear', 'depthFar', 'selTsdfRes', 'selTsdfSize']) ($('#' + id) as HTMLInputElement).disabled = true;
+  for (const id of ['depthNear', 'depthFar', 'selTsdfRes', 'selTsdfSize', 'btnFaceDetail']) ($('#' + id) as HTMLInputElement).disabled = true;
   setStage('идёт сканирование');
   setHint('Сканирование… вращайте объект или обходите его вокруг', 'is-busy');
   $('#scanBanner').classList.add('is-on');
@@ -531,7 +531,7 @@ function stopScan(finish: boolean): void {
   state.paused = false;
   ($('#selTracking') as HTMLSelectElement).disabled = false;
   ($('#rngTurntable') as HTMLInputElement).disabled = false;
-  for (const id of ['depthNear', 'depthFar', 'selTsdfRes', 'selTsdfSize']) ($('#' + id) as HTMLInputElement).disabled = false;
+  for (const id of ['depthNear', 'depthFar', 'selTsdfRes', 'selTsdfSize', 'btnFaceDetail']) ($('#' + id) as HTMLInputElement).disabled = false;
   $('#scanBanner').classList.remove('is-on');
   $('#btnStartScan').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>Начать сканирование';
   viewport.setBeam(false);
@@ -1120,6 +1120,13 @@ function wire(): void {
 
   // scan panel
   const updateVoxel = () => { const size = Number(($('#selTsdfSize') as HTMLSelectElement).value); const res = Number(($('#selTsdfRes') as HTMLSelectElement).value); $('#voxelHint').textContent = Number.isFinite(size) ? `Шаг сетки — ${(1000 * size / res).toFixed(2)} мм. Это не точность сканирования.` : 'Авто: размер определяется по первому принятому виду; шаг зависит от размера.'; };
+  $('#btnFaceDetail').addEventListener('click', () => {
+    if (state.scanning || scan.busy) return;
+    for (const [id, value] of [['selTsdfSize', '0.4'], ['selTsdfRes', '176']] as const) {
+      const select = $('#' + id) as HTMLSelectElement; select.value = value; select.dispatchEvent(new Event('change'));
+    }
+    toast('Настроена мелкая сетка. Вся голова и фон могут не поместиться в объём.', 'warn', 6000);
+  });
   $('#selTsdfSize').addEventListener('change', updateVoxel);
   $('#selTsdfRes').addEventListener('change', updateVoxel); updateVoxel();
   bindRange($('#rngTurntable') as HTMLInputElement, $('#rngTurntableVal'), (v) => `${v > 0 ? '' : '−'}${Math.abs(v)}°/с`);

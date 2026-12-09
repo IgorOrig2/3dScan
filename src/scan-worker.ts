@@ -1,6 +1,6 @@
 import { TSDFVolume, depthFrameToCloud, depthStats, turntablePose, type DepthFrame } from './core/reconstruction';
 import type { PointCloud } from './core/mesh';
-import { icpRegister } from './core/icp';
+import { icpRegister, type ICPResult } from './core/icp';
 import { TrackingGate, plausibleTracking, snapshotVolume, restoreVolume, neighbourOverlap, type VolumeSnapshot } from './core/scan-safety';
 import { trackingCloud } from './core/tracking-cloud';
 import { limitDepth, normalSpread, initialVolume } from './core/depth-quality';
@@ -16,6 +16,19 @@ let trackingReason = '';
 let reference: DepthFrame | null = null;
 let lastRms: number | null = null, lastPairs = 0;
 
+/** Approximate translational seed; bounded because partial views can move their centroid. */
+function centroidSeed(source: PointCloud, target: PointCloud): Float64Array | null {
+  const mean = (p: Float32Array) => {
+    let x = 0, y = 0, z = 0;
+    for (let i = 0; i < p.length; i += 3) { x += p[i]; y += p[i+1]; z += p[i+2]; }
+    const n = p.length / 3; return [x/n, y/n, z/n];
+  };
+  const a = mean(source.positions), b = mean(target.positions);
+  const x = b[0]-a[0], y = b[1]-a[1], z = b[2]-a[2];
+  if (!Number.isFinite(x+y+z) || Math.hypot(x,y,z) > .08) return null;
+  return new Float64Array([1,0,0,x,0,1,0,y,0,0,1,z,0,0,0,1]);
+}
+
 function poseFor(frame: DepthFrame, mode: Mode, theta: number): Float64Array | null {
   if (mode !== 'icp') { gate.reset(); trackingReason = ''; }
   if (mode === 'turntable') return turntablePose(theta, axis[0], axis[1]);
@@ -26,10 +39,22 @@ function poseFor(frame: DepthFrame, mode: Mode, theta: number): Float64Array | n
   if (n < 120) { trackingReason = 'Мало точек: проверьте дистанцию и освещение'; gate.accept(false); lastDelta = null; return null; }
   if (normalSpread(cloud) < .00035) { trackingReason = 'Мало геометрических деталей: плоскость не позволяет надёжно определить положение'; gate.accept(false); lastDelta = null; return null; }
   if (lastCloud && lastPose) {
-    const result = icpRegister(cloud, lastCloud, { iterations: 8, maxDistance: .06, trim: .8, initial: gate.lost ? undefined : lastDelta ?? undefined });
-    lastRms = Number.isFinite(result.rms) ? result.rms : null; lastPairs = result.correspondences;
-    const overlap = neighbourOverlap(cloud.positions, lastCloud.positions, result.matrix);
-    if (!gate.accept(plausibleTracking(result, n) && overlap >= .4)) { trackingReason = 'Положение не подтверждено: вернитесь к последнему виду'; lastDelta = null; return null; }
+    // During recovery try both the original pose and a bounded centroid guess.
+    // No candidate is fused until it passes the same safety gates repeatedly.
+    const candidates: (Float64Array | undefined)[] = gate.lost ? [undefined] : [lastDelta ?? undefined];
+    const seed = gate.lost ? centroidSeed(cloud, lastCloud) : null;
+    if (seed) candidates.push(seed);
+    let best: { result: ICPResult; overlap: number } | null = null;
+    for (const initial of candidates) {
+      const result = icpRegister(cloud, lastCloud, { iterations: gate.lost ? 18 : 8, maxDistance: .06, trim: .8, initial });
+      if (!plausibleTracking(result, n)) continue;
+      const overlap = neighbourOverlap(cloud.positions, lastCloud.positions, result.matrix);
+      if (overlap < .4) continue;
+      if (!best || overlap > best.overlap || (overlap === best.overlap && result.rms < best.result.rms)) best = { result, overlap };
+    }
+    lastRms = best?.result.rms ?? null; lastPairs = best?.result.correspondences ?? 0;
+    if (!gate.accept(!!best)) { trackingReason = best ? 'Совпадение найдено: удерживайте похожий вид для подтверждения' : 'Совпадение не найдено: медленно вернитесь к показанному виду'; lastDelta = null; return null; }
+    const result = best!.result;
     const d = result.matrix, P = lastPose, M = new Float64Array(16);
     for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++)
       M[r * 4 + c] = P[r * 4] * d[c] + P[r * 4 + 1] * d[4+c] + P[r * 4 + 2] * d[8+c] + P[r * 4 + 3] * d[12+c];
