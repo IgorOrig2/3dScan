@@ -21,7 +21,7 @@ import {
   meshToCloud, planeCut, quadricDecimate, statisticalOutliers, voxelDownsample, filterCloud,
 } from '@core/processing';
 import {
-  cameraToYUp, depthStats,
+  cameraToYUp, depthStats, organizedMeshFromDepth,
   type DepthFrame,
 } from '@core/reconstruction';
 import {
@@ -36,6 +36,7 @@ import { icpRegister } from '@core/icp';
 import { limitDepth } from '@core/depth-quality';
 import { convertCoordinates, type LengthUnit } from '@core/units';
 import { componentGroups, selectedComponents } from '@core/mesh-components';
+import { ProjectStore, type SavedProject } from '@core/project-store';
 
 /* ------------------------------------------------------------------ */
 /* tiny DOM helpers                                                    */
@@ -83,6 +84,35 @@ function setCaptureBusy(busy: boolean): void {
   ($('#btnConnect') as HTMLButtonElement).disabled = busy || state.scanning;
   ($('#btnStop') as HTMLButtonElement).disabled = busy;
   ($('#btnFinish') as HTMLButtonElement).disabled = busy || !scan.worker || scan.frames < 3;
+}
+
+let projectStore: ProjectStore | null = null;
+let projectReady = false;
+let recoveredDraft: Mesh | null = null;
+let latestDepth: DepthFrame | null = null;
+let lastDraftSave = 0;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saveRevision = 0;
+
+function persistProject(): void {
+  if (!projectReady || !projectStore) return;
+  const revision = ++saveRevision;
+  const project: SavedProject = { version: 1, name: ($('#projectName') as HTMLInputElement).value, fragments: state.fragments, activeId: state.activeId, draft: recoveredDraft };
+  $('#projectStorageStatus').textContent = 'Сохранение…';
+  try {
+    void projectStore.save(project).then(() => {
+      if (revision === saveRevision) $('#projectStorageStatus').textContent = 'Проект сохранён на этом устройстве';
+    }).catch(() => {
+      if (revision === saveRevision) { $('#projectStorageStatus').textContent = 'Ошибка сохранения: экспортируйте модель вручную'; toast('Не удалось сохранить проект. Экспортируйте модель.', 'err', 7000); }
+    });
+  } catch {
+    $('#projectStorageStatus').textContent = 'Ошибка сохранения: экспортируйте модель вручную';
+  }
+}
+function scheduleProjectSave(): void {
+  if (!projectReady) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { saveTimer = null; persistProject(); }, 350);
 }
 
 let components: { mesh: Mesh; groups: Uint32Array[]; enabled: boolean[] } | null = null;
@@ -218,6 +248,7 @@ function refreshScene(): void {
   updateMeshStats();
   updateHud();
   $('#expTris').textContent = ((visibleMesh()?.indices.length ?? 0) / 3).toLocaleString('ru-RU');
+  persistProject();
 }
 
 function updateMeshStats(): void {
@@ -487,6 +518,8 @@ async function startScan(): Promise<void> {
   const cfg = currentStreamCfg();
   await be.start(cfg);
   if (be.state !== 'streaming') { scan.worker?.terminate(); scan.worker = null; toast('Не удалось запустить поток — подробности в панели сканирования.', 'err', 6000); return; }
+  recoveredDraft = null; latestDepth = null; lastDraftSave = 0; scheduleProjectSave();
+  ($('#btnDepthSnapshot') as HTMLButtonElement).disabled = true;
   scan.startedAt = performance.now();
   state.scanning = true;
   state.paused = false;
@@ -527,6 +560,7 @@ function togglePause(): void {
 function stopScan(finish: boolean): void {
   if (finish && (scan.busy || !scan.worker)) return;
   backend?.stop();
+  if (state.scanning && recoveredDraft) { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } persistProject(); }
   state.scanning = false;
   state.paused = false;
   ($('#selTracking') as HTMLSelectElement).disabled = false;
@@ -546,6 +580,8 @@ function handleFrame(frame: DepthFrame): void {
   if (now - scan.previewAt >= 100) {
     scan.previewAt = now;
     const clipped = limitDepth(frame, scan.near, scan.far);
+    latestDepth = clipped;
+    ($('#btnDepthSnapshot') as HTMLButtonElement).disabled = scan.busy;
     const st = depthStats(clipped);
     scan.points = st.validPixels; scan.minD = st.minDepth; scan.maxD = st.maxDepth;
     drawDepthPreview(clipped); updateScanStats();
@@ -598,6 +634,12 @@ function handleScanWorker(worker: Worker, msg: any): void {
     $('#trackingCard').dataset.state = msg.lost ? 'lost' : msg.mode === 'icp' ? 'tracking' : 'manual';
     if (msg.mesh?.indices.length) {
       const live: Mesh = msg.mesh; cameraToYUp(live); viewport.setMesh(live);
+      recoveredDraft = live;
+      if (!lastDraftSave || performance.now() - lastDraftSave >= 10000) {
+        lastDraftSave = performance.now();
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+        persistProject();
+      }
       const cov = coverageMap(live.positions, bounds(live.positions).center, 14, 28);
       $('#hudCoverage').textContent = `${cov.percent.toFixed(0)}%`;
       drawGlobe(cov.cells, cov.rings, cov.sectors);
@@ -610,7 +652,7 @@ function handleScanWorker(worker: Worker, msg: any): void {
     ($('#btnRollback') as HTMLButtonElement).disabled = true;
     $('#recoveryGuide').hidden = true;
     $('#trackingStatus').textContent = 'Откат выполнен · соберите сохранённую модель';
-    if (msg.mesh) { cameraToYUp(msg.mesh); viewport.setMesh(msg.mesh); }
+    if (msg.mesh) { cameraToYUp(msg.mesh); viewport.setMesh(msg.mesh); recoveredDraft = msg.mesh; scheduleProjectSave(); }
     toast('Откат выполнен. Скан остановлен: можно собрать модель.', 'ok', 5000);
   } else if (msg.type === 'finish') {
     worker.terminate(); scan.worker = null;
@@ -644,6 +686,7 @@ function buildModelFromScan(raw: Mesh): void {
       if (mesh.indices.length === 0) { setHint('Пустой объём — проверьте дистанцию', 'is-error'); toast('Пустой объём — проверьте дистанцию', 'err'); return; }
       cameraToYUp(mesh);
       standardize(mesh);
+      recoveredDraft = null;
       const frag = addFragment(mesh, `Скан ${new Date().toLocaleTimeString('ru-RU')}`);
       state.history = []; state.hIndex = -1;
       pushHistory('исходный скан');
@@ -1035,6 +1078,43 @@ function restoreCaptureSettings(): void {
 
 function wire(): void {
   restoreCaptureSettings();
+  ($('#projectName') as HTMLInputElement).addEventListener('input', scheduleProjectSave);
+  $('#btnClearProject').addEventListener('click', () => {
+    if (scan.busy) { toast('Дождитесь завершения текущей операции', 'warn'); return; }
+    if (!window.confirm('Удалить весь проект и сохранённый черновик с этого устройства? Экспортированные файлы не удалятся.')) return;
+    if (state.scanning) stopScan(false);
+    scan.worker?.terminate(); scan.worker = null; scan.frames = 0; scan.inFlight = false;
+    latestDepth = null; recoveredDraft = null; state.fragments = []; state.activeId = null;
+    state.history = []; state.hIndex = -1; components = null;
+    ($('#projectName') as HTMLInputElement).value = 'Без названия';
+    ($('#btnFinish') as HTMLButtonElement).disabled = true;
+    ($('#btnRollback') as HTMLButtonElement).disabled = true;
+    ($('#btnDepthSnapshot') as HTMLButtonElement).disabled = true;
+    viewport.setCloud(null); renderFragList(); refreshScene(); updateScanStats(); setStage('пустая сцена');
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    persistProject();
+  });
+  $('#btnSmallDebrisExport').addEventListener('click', () => $('#btnSmallDebris').click());
+  $('#btnSmallDebris').addEventListener('click', () => {
+    if (!components || !components.groups.length) { toast('Сначала постройте модель', 'warn'); return; }
+    const threshold = Math.max(10, Math.floor(components.groups[0].length / 3 * .002));
+    // The last group may combine many unrelated components when the UI limit is reached.
+    const isSmall = (group: Uint32Array, i: number) => i > 0 && !(components!.groups.length === 20 && i === 19) && group.length / 3 < threshold;
+    const count = components.groups.filter(isSmall).length;
+    if (!count) { toast('Мелких отдельных групп не найдено', 'warn'); return; }
+    if (!window.confirm(`Скрыть ${count} групп меньше ${threshold} треугольников? Мелкие детали могут исчезнуть. Их можно снова включить галочками.`)) return;
+    components.enabled = components.groups.map((group, i) => components!.enabled[i] && !isSmall(group, i));
+    syncComponents(); showSelectedComponents();
+  });
+  $('#btnDepthSnapshot').addEventListener('click', () => {
+    if (!latestDepth || scan.busy) return;
+    const mesh = organizedMeshFromDepth(latestDepth, .015);
+    if (!mesh.indices.length) { toast('Недостаточно глубины для модели одного вида', 'warn'); return; }
+    cameraToYUp(mesh); standardize(mesh); addFragment(mesh, 'Кадр глубины');
+    state.history = []; state.hIndex = -1; pushHistory('кадр глубины');
+    refreshScene(); viewport.frame(); setMode('mesh');
+    toast('Создана модель одного вида. Невидимые участки остались открытыми.', 'ok', 5000);
+  });
   for (const [id, enabled] of [['componentsAll', true], ['componentsNone', false]] as const) {
     $('#' + id).addEventListener('click', () => {
       if (!components) return;
@@ -1295,7 +1375,31 @@ async function boot(): Promise<void> {
     return;
   }
 
+  try {
+    projectStore = new ProjectStore();
+    const saved = await projectStore.load();
+    if (saved?.version === 1 && Array.isArray(saved.fragments)) {
+      state.fragments = saved.fragments;
+      state.activeId = saved.activeId;
+      uid = Math.max(0, ...state.fragments.map(f => /^f\d+$/.test(f.id) ? Number(f.id.slice(1)) : 0));
+      ($('#projectName') as HTMLInputElement).value = saved.name || 'Без названия';
+      if (saved.draft?.indices?.length) {
+        state.fragments.push({ id: `f${++uid}`, name: 'Восстановленный черновик скана', mesh: saved.draft });
+        state.activeId = state.fragments[state.fragments.length - 1].id;
+        toast('Восстановлена последняя сохранённая сетка скана. Сам захват продолжить нельзя.', 'warn', 7000);
+      }
+      renderFragList();
+      if (state.activeId) pushHistory('восстановленный проект');
+    }
+    projectReady = true;
+    $('#projectStorageStatus').textContent = 'Локальное сохранение включено';
+  } catch {
+    projectStore = null; projectReady = true;
+    $('#projectStorageStatus').textContent = 'Хранилище недоступно: экспортируйте модель вручную';
+    toast('Локальное сохранение недоступно. Экспортируйте модели вручную.', 'err', 7000);
+  }
   wire();
+  if (state.fragments.length) { refreshScene(); viewport.frame(); }
   setAccent('cyan');
   setMode('scan');
   viewport.setPicking(false);
