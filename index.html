@@ -229,10 +229,12 @@
                 <option value="96">96³ · быстро</option>
                 <option value="128" selected>128³ · баланс</option>
                 <option value="176">176³ · качество</option>
+                <option value="224">224³ · детально, больше памяти</option>
               </select>
               <select id="selTsdfSize" class="input">
                 <option value="auto" selected>Авто · по первому виду</option>
                 <option value="0.3">0.3 м</option>
+                <option value="0.4">0.4 м</option>
                 <option value="0.6">0.6 м</option>
                 <option value="1.0">1.0 м</option>
                 <option value="1.6">1.6 м</option>
@@ -241,6 +243,8 @@
               </select>
             </div>
             <p class="hint" id="volumeCoverage">Объём фиксируется по первому принятому виду. Последующие виды могут выходить за его границы.</p>
+            <button type="button" class="btn btn-wide" id="btnFaceDetail">Настроить детализацию лица · 0,4 м / 176³</button>
+            <p class="hint">Малый объём может обрезать голову или фон. Это настройки сетки, не улучшение самого датчика и не гарантия детализации рта.</p>
             <p class="hint" id="voxelHint">Авто: размер определяется по первому принятому виду; шаг зависит от размера.</p>
           </div>
 
