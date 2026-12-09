@@ -370,8 +370,8 @@ function drawGlobe(cells: Uint8Array, rings: number, sectors: number): void {
 /* scan previews                                                       */
 /* ------------------------------------------------------------------ */
 
-function drawDepthPreview(frame: DepthFrame): void {
-  const cv = $('#depthPreview') as HTMLCanvasElement;
+function drawDepthPreview(frame: DepthFrame, selector = '#depthPreview'): void {
+  const cv = $(selector) as HTMLCanvasElement;
   cv.width = frame.width; cv.height = frame.height;
   const ctx = cv.getContext('2d');
   if (!ctx) return;
@@ -475,6 +475,7 @@ async function startScan(): Promise<void> {
     $('#captureErrorBox').hidden = false;
   };
   worker.postMessage({ type: 'init', res, size, near, far });
+  $('#recoveryGuide').hidden = true;
   $('#trackingStatus').textContent = 'Ожидание первого кадра';
   $('#trackingCard').dataset.state = 'idle';
   ($('#btnRollback') as HTMLButtonElement).disabled = true;
@@ -591,6 +592,8 @@ function handleScanWorker(worker: Worker, msg: any): void {
         : 'Текущий кадр: не более 1% пробных точек за границами объёма. Это не проверка полноты.';
     }
     ($('#btnRollback') as HTMLButtonElement).disabled = scan.busy || !msg.hasCheckpoint;
+    $('#recoveryGuide').hidden = !(msg.lost && msg.reference);
+    if (msg.lost && msg.reference) drawDepthPreview(msg.reference, '#referencePreview');
     $('#trackingStatus').textContent = msg.lost ? `ПАУЗА ЗАПИСИ · ${msg.reason || 'вернитесь к последнему виду'}` : msg.mode === 'icp' ? 'Положение принято · проверьте качество модели' : 'Режим без проверки трекинга';
     $('#trackingCard').dataset.state = msg.lost ? 'lost' : msg.mode === 'icp' ? 'tracking' : 'manual';
     if (msg.mesh?.indices.length) {
@@ -605,6 +608,7 @@ function handleScanWorker(worker: Worker, msg: any): void {
     scan.frames = msg.frames; updateScanStats(); setCaptureBusy(false);
     ($('#btnFinish') as HTMLButtonElement).disabled = scan.frames < 3;
     ($('#btnRollback') as HTMLButtonElement).disabled = true;
+    $('#recoveryGuide').hidden = true;
     $('#trackingStatus').textContent = 'Откат выполнен · соберите сохранённую модель';
     if (msg.mesh) { cameraToYUp(msg.mesh); viewport.setMesh(msg.mesh); }
     toast('Откат выполнен. Скан остановлен: можно собрать модель.', 'ok', 5000);
@@ -1125,6 +1129,10 @@ function wire(): void {
   };
   $('#selTracking').addEventListener('change', syncTracking);
   syncTracking();
+  bindRange($('#viewExposure') as HTMLInputElement, $('#viewExposureVal'), v => (v / 100).toFixed(2));
+  bindRange($('#viewWireOpacity') as HTMLInputElement, $('#viewWireOpacityVal'), v => `${v}%`);
+  $('#viewExposure').addEventListener('input', () => viewport.setExposure(Number(($('#viewExposure') as HTMLInputElement).value) / 100));
+  $('#viewWireOpacity').addEventListener('input', () => viewport.setWireOpacity(Number(($('#viewWireOpacity') as HTMLInputElement).value) / 100));
   bindRange($('#rngSmooth') as HTMLInputElement, $('#rngSmoothVal'), (v) => String(v));
   bindRange($('#rngSmoothF') as HTMLInputElement, $('#rngSmoothFVal'), (v) => (v / 100).toFixed(1));
   bindRange($('#rngDecimate') as HTMLInputElement, $('#rngDecimateVal'), (v) => `${v}%`);

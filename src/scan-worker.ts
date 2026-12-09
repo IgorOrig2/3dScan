@@ -1,7 +1,7 @@
 import { TSDFVolume, depthFrameToCloud, depthStats, turntablePose, type DepthFrame } from './core/reconstruction';
 import type { PointCloud } from './core/mesh';
 import { icpRegister } from './core/icp';
-import { TrackingGate, plausibleTracking, snapshotVolume, restoreVolume, type VolumeSnapshot } from './core/scan-safety';
+import { TrackingGate, plausibleTracking, snapshotVolume, restoreVolume, neighbourOverlap, type VolumeSnapshot } from './core/scan-safety';
 import { trackingCloud } from './core/tracking-cloud';
 import { limitDepth, normalSpread, initialVolume } from './core/depth-quality';
 
@@ -13,6 +13,7 @@ let lastCloud: PointCloud | null = null, lastPose: Float64Array | null = null, l
 let gate = new TrackingGate(), checkpoints: VolumeSnapshot[] = [];
 let near = .4, far = 1.2;
 let trackingReason = '';
+let reference: DepthFrame | null = null;
 let lastRms: number | null = null, lastPairs = 0;
 
 function poseFor(frame: DepthFrame, mode: Mode, theta: number): Float64Array | null {
@@ -27,7 +28,8 @@ function poseFor(frame: DepthFrame, mode: Mode, theta: number): Float64Array | n
   if (lastCloud && lastPose) {
     const result = icpRegister(cloud, lastCloud, { iterations: 8, maxDistance: .06, trim: .8, initial: gate.lost ? undefined : lastDelta ?? undefined });
     lastRms = Number.isFinite(result.rms) ? result.rms : null; lastPairs = result.correspondences;
-    if (!gate.accept(plausibleTracking(result, n))) { trackingReason = 'Положение не подтверждено: вернитесь к последнему виду'; lastDelta = null; return null; }
+    const overlap = neighbourOverlap(cloud.positions, lastCloud.positions, result.matrix);
+    if (!gate.accept(plausibleTracking(result, n) && overlap >= .4)) { trackingReason = 'Положение не подтверждено: вернитесь к последнему виду'; lastDelta = null; return null; }
     const d = result.matrix, P = lastPose, M = new Float64Array(16);
     for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++)
       M[r * 4 + c] = P[r * 4] * d[c] + P[r * 4 + 1] * d[4+c] + P[r * 4 + 2] * d[8+c] + P[r * 4 + 3] * d[12+c];
@@ -40,6 +42,15 @@ function poseFor(frame: DepthFrame, mode: Mode, theta: number): Float64Array | n
   return lastPose;
 }
 
+function downsampleReference(frame: DepthFrame): DepthFrame {
+  const stride = Math.max(1, Math.ceil(frame.width / 160));
+  const width = Math.ceil(frame.width / stride), height = Math.ceil(frame.height / stride);
+  const depth = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) depth[y*width+x] = frame.depth[(y*stride)*frame.width + x*stride];
+  const k = frame.intrinsics;
+  return { ...frame, width, height, depth, color: undefined, intrinsics: { width, height, fx: k.fx/stride, fy: k.fy/stride, cx: k.cx/stride, cy: k.cy/stride } };
+}
+
 self.onmessage = (e: MessageEvent) => {
   const m = e.data;
   try {
@@ -48,7 +59,7 @@ self.onmessage = (e: MessageEvent) => {
       const size = requestedSize || .6;
       volume = new TSDFVolume({ resolution, size, truncation: Math.max(.006, size / resolution * 2.6) });
       near = m.near ?? .4; far = m.far ?? 1.2; trackingReason = ''; lastRms = null; lastPairs = 0;
-      centered = false; frames = 0; axis = [0,0]; lastCloud = null; lastPose = null; lastDelta = null; gate = new TrackingGate(); checkpoints = [];
+      centered = false; frames = 0; reference = null; axis = [0,0]; lastCloud = null; lastPose = null; lastDelta = null; gate = new TrackingGate(); checkpoints = [];
     } else if (m.type === 'pause-resume') { gate.accept(false); lastDelta = null; }
     else if (m.type === 'frame') {
       const frame: DepthFrame = limitDepth(m.frame, near, far);
@@ -82,7 +93,8 @@ self.onmessage = (e: MessageEvent) => {
           }
           outsideFraction = sample.length ? outsideCount / (sample.length / 3) : null;
           volume.integrate(frame, pose); accepted = true; frames++;
-          if (frames === 1 || frames % 15 === 0) {
+          if (m.mode === 'icp') reference = downsampleReference(frame);
+          if (frames === 3 || (frames > 3 && (frames - 3) % 5 === 0)) {
             checkpoints.push(snapshotVolume(volume)); if (checkpoints.length > 2) checkpoints.shift();
           }
         }
@@ -90,11 +102,12 @@ self.onmessage = (e: MessageEvent) => {
       // A rejected first view must not permanently choose the volume centre.
       if (!accepted && frames === 0) { centered = false; center = null; }
       const mesh = accepted && frames % (volume.res >= 160 ? 10 : 6) === 0 ? volume.extractMesh() : null;
-      self.postMessage({ type: 'frame', frames, center, mesh, lost: gate.lost, reason: trackingReason, size: volume.size, outside, outsideFraction, rms: lastRms, pairs: lastPairs, hasCheckpoint: checkpoints.length > 0, mode: m.mode });
+      self.postMessage({ type: 'frame', frames, center, mesh, lost: gate.lost, reason: trackingReason, size: volume.size, outside, outsideFraction, rms: lastRms, pairs: lastPairs, hasCheckpoint: checkpoints.some(c => c.frames < frames), reference: gate.lost ? reference : null, mode: m.mode });
     } else if (m.type === 'rollback') {
       if (!checkpoints.length) throw new Error('Нет контрольной точки');
-      const checkpoint = checkpoints.length > 1 && checkpoints[checkpoints.length - 1].frames === frames ? checkpoints[0] : checkpoints[checkpoints.length - 1];
-      restoreVolume(volume, checkpoint); frames = checkpoint.frames; checkpoints = [];
+      const checkpoint = [...checkpoints].reverse().find(c => c.frames < frames);
+      if (!checkpoint) throw new Error('Нет более ранней контрольной точки');
+      restoreVolume(volume, checkpoint); frames = checkpoint.frames; checkpoints = checkpoints.filter(c => c.frames < frames);
       self.postMessage({ type: 'rollback', frames, mesh: volume.extractMesh() });
     } else if (m.type === 'finish') {
       self.postMessage({ type: 'finish', frames, mesh: frames >= 3 ? volume.extractMesh() : null });

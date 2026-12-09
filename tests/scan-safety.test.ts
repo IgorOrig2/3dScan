@@ -36,3 +36,12 @@ describe('scan safety', () => {
     v.sdf[3] = .4; expect(snap.sdf[3]).toBeCloseTo(.2);
   });
 });
+
+it('requires spatial neighbours rather than just a plane residual', async () => {
+  const { neighbourOverlap } = await import('@core/scan-safety');
+  const p = new Float32Array([0,0,.5, .01,0,.5, 0,.01,.5]);
+  const identity = new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+  expect(neighbourOverlap(p, p, identity, .005)).toBe(1);
+  identity[3] = .3;
+  expect(neighbourOverlap(p, p, identity, .005)).toBe(0);
+});
