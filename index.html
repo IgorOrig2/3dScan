@@ -290,6 +290,8 @@
             <div><span>Пар ICP</span><b class="mono" data-k="pairs">—</b></div>
           </div>
 
+          <button class="btn btn-wide" id="btnDepthSnapshot" disabled>Сохранить текущий кадр глубины как модель</button>
+          <p class="hint">Один вид без совмещения и заполнения дыр; удобен для проверки, видит ли датчик мелкие детали.</p>
           <button class="btn btn-accent btn-wide" id="btnFinish" disabled>
             <svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             Собрать модель
@@ -350,6 +352,8 @@
 
           <div class="field">
             <label>Очистка</label>
+            <button class="btn btn-wide" id="btnSmallDebris">Скрыть мелкие отдельные осколки</button>
+            <p class="hint">Скрывает группы с небольшим числом треугольников, не изменяя исходную сетку. Проверьте результат: мелкие детали тоже могут скрыться.</p>
             <div class="btn-row">
               <button class="btn" id="btnWeld">Сварить вершины</button>
               <button class="btn" id="btnIslands" title="Оставляет только самый большой связанный компонент — может удалить голову">Оставить крупнейшую часть</button>
@@ -443,6 +447,9 @@
 
           <div class="field">
             <label>Фрагменты сцены</label>
+            <p id="projectStorageStatus" class="hint">Проверка локального сохранения…</p>
+            <button class="btn btn-wide" id="btnClearProject">Очистить проект и начать заново</button>
+
             <ul class="frag-list" id="fragList"><li class="empty">Пусто — добавьте скан или импортируйте файл</li></ul>
             <label for="selImportUnit">Единицы импортируемых координат</label>
             <select id="selImportUnit" class="input"><option value="millimeter" selected>миллиметры</option><option value="meter">метры</option><option value="centimeter">сантиметры</option></select>
@@ -488,6 +495,8 @@
           </header>
 
           <div class="field">
+            <button class="btn btn-wide" id="btnSmallDebrisExport">Скрыть мелкие осколки перед экспортом</button>
+            <p class="hint">Осколки скрываются, не удаляются. Вернуть их можно галочками в разделе «Сетка».</p>
             <label>Формат</label>
             <div class="format-grid" id="formatGrid">
               <button class="fmt is-active" data-format="stl-binary"><b>STL</b><span>binary</span></button>
