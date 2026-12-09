@@ -28,6 +28,7 @@ describe('bounded background scan processing', () => {
     send({ type: 'frame', frame, simulator: false, mode: 'icp', theta: 0 });
     expect(messages.at(-1)).toMatchObject({ type: 'frame', frames: 0, lost: true });
     expect(messages.at(-1).reason).toContain('плоскость');
+    expect(messages.at(-1).reference).toBeNull();
   });
   it('tracks a distinctive moving simulated surface and excludes invalid views', async () => {
     vi.resetModules();
@@ -46,6 +47,7 @@ describe('bounded background scan processing', () => {
     const flat = { width: 320, height: 240, intrinsics: K, depth: new Float32Array(320 * 240).fill(.5), timestamp: 0, frameId: 3 };
     send({ type: 'frame', frame: flat, simulator: false, mode: 'icp', theta: 0 });
     expect(messages.at(-1)).toMatchObject({ type: 'frame', frames: 2, lost: true });
+    expect(messages.at(-1).reference.depth.length).toBeGreaterThan(0);
     const recovery = simulateFrame({ theta: .32, intrinsics: K, frameId: 4, seed: 9, noise: 0 });
     for (let i = 0; i < 3; i++) send({ type: 'frame', frame: recovery, simulator: false, mode: 'icp', theta: 0 });
     expect(messages.filter(m => m.type === 'frame').slice(-3).map(m => m.frames)).toEqual([2, 2, 3]);
@@ -95,15 +97,16 @@ describe('bounded background scan processing', () => {
     await import('../src/scan-worker');
     const send = (data: any) => self.onmessage({ data });
     send({ type: 'init', res: 32, size: 1, near: .1, far: 1.5 });
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const frame = simulateFrame({ theta: i * .02, intrinsics, frameId: i, seed: 1 });
       send({ type: 'frame', frame, simulator: true, mode: 'static', theta: 0 });
     }
-    expect(messages.filter(m => m.type === 'frame').map(m => m.frames)).toEqual([1, 2, 3]);
+    expect(messages.filter(m => m.type === 'frame').map(m => m.frames)).toEqual([1, 2, 3, 4]);
     send({ type: 'rollback' });
-    expect(messages.at(-1).type).toBe('rollback'); expect(messages.at(-1).frames).toBe(1);
+    expect(messages.at(-1).type).toBe('rollback'); expect(messages.at(-1).frames).toBe(3);
     send({ type: 'finish' });
-    expect(messages.at(-1)).toMatchObject({ type: 'finish', frames: 1, mesh: null });
+    expect(messages.at(-1)).toMatchObject({ type: 'finish', frames: 3 });
+    expect(messages.at(-1).mesh).not.toBeNull();
     expect(messages.filter(m => m.type === 'error')).toEqual([]);
   });
 });

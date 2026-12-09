@@ -1,4 +1,5 @@
 import type { ICPResult } from './icp';
+import { SpatialHashLite } from './processing';
 import type { TSDFVolume } from './reconstruction';
 
 /** Conservative admission only; a good residual cannot prove an unambiguous pose. */
@@ -35,4 +36,22 @@ export function restoreVolume(v: TSDFVolume, s: VolumeSnapshot): void {
   if (v.sdf.length !== s.sdf.length) throw new Error('Несовместимая контрольная точка');
   v.sdf.set(s.sdf); v.weight.set(s.weight); v.color.set(s.color); v.known.set(s.known);
   v.center = [...s.center]; v.frames = s.frames;
+}
+
+/** Fraction of transformed source samples close to the last accepted surface.
+ * This guards against point-to-plane matches with large tangential displacement;
+ * it is not semantic object recognition or proof of correct alignment. */
+export function neighbourOverlap(source: Float32Array, target: Float32Array, matrix: Float64Array, radius = .025): number {
+  const grid = new SpatialHashLite(target, radius);
+  const n = source.length / 3, stride = Math.max(1, Math.ceil(n / 1500));
+  let count = 0, matches = 0;
+  for (let i = 0; i < n; i += stride) {
+    const x = source[i*3], y = source[i*3+1], z = source[i*3+2];
+    const px = matrix[0]*x + matrix[1]*y + matrix[2]*z + matrix[3];
+    const py = matrix[4]*x + matrix[5]*y + matrix[6]*z + matrix[7];
+    const pz = matrix[8]*x + matrix[9]*y + matrix[10]*z + matrix[11];
+    count++;
+    if (grid.withinPoint(px, py, pz, radius).length) matches++;
+  }
+  return count ? matches / count : 0;
 }

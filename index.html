@@ -259,6 +259,11 @@
           </div>
 
           <div id="captureErrorBox" class="capture-error" role="alert" hidden><b>Не удалось получить кадры</b><p id="captureError"></p><small>Скопируйте текст ошибки и проверьте окно SenseForge capture.</small></div>
+          <div id="recoveryGuide" class="recovery-guide" hidden>
+            <b>Последний принятый вид</b>
+            <p>Совместите текущую картинку глубины с этим видом. Цвета обозначают относительную глубину; это не указатель направления движения.</p>
+            <canvas id="referencePreview" width="160" height="120"></canvas>
+          </div>
           <div class="tracking-card" id="trackingCard" data-state="idle" role="status" aria-live="polite"><span class="tracking-dot"></span><div><b>Контроль трекинга · экспериментально</b><p id="trackingStatus">Ожидание сканирования</p><small>ICP отклоняет часть сомнительных кадров, но не гарантирует корректного совмещения. Откат восстанавливает контрольную точку и останавливает скан.</small></div></div>
           <div class="actions">
             <button class="btn btn-primary btn-wide" id="btnStartScan">
@@ -294,6 +299,11 @@
             <p>Статистика, материалы и полигональная обработка.</p>
           </header>
 
+          <div class="field">
+            <label>Вид модели (не изменяет геометрию)</label>
+            <div class="slider-row"><span>Яркость</span><input type="range" id="viewExposure" min="50" max="200" value="105"/><b id="viewExposureVal" class="mono">1.05</b></div>
+            <div class="slider-row"><span>Сетка поверх</span><input type="range" id="viewWireOpacity" min="0" max="100" value="10"/><b id="viewWireOpacityVal" class="mono">10%</b></div>
+          </div>
           <div class="statgrid" id="meshStats">
             <div><span>Вершин</span><b class="mono" data-k="vertices">0</b></div>
             <div><span>Треугольников</span><b class="mono" data-k="triangles">0</b></div>

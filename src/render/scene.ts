@@ -101,6 +101,7 @@ export class Viewport {
 
   private preset: MaterialPreset = 'clay';
   private wireframeOn = true;
+  private wireOpacity = .10;
   private turntable = 0;
   private raf = 0;
   private frames = 0;
@@ -252,7 +253,7 @@ export class Viewport {
     wireGeo.setAttribute('position', geo.getAttribute('position'));
     wireGeo.setIndex(geo.getIndex());
     const wire = new THREE.Mesh(wireGeo, new THREE.MeshBasicMaterial({
-      color: 0x38bdf8, wireframe: true, transparent: true, opacity: 0.10, depthWrite: false,
+      color: 0x38bdf8, wireframe: true, transparent: true, opacity: this.wireOpacity, depthWrite: false,
     }));
     wire.visible = this.wireframeOn && this.preset !== 'wire';
     this.wireObject = wire;
@@ -339,6 +340,12 @@ export class Viewport {
   setWireframe(on: boolean): void {
     this.wireframeOn = on;
     if (this.wireObject) this.wireObject.visible = on && this.preset !== 'wire';
+  }
+
+  setExposure(value: number): void { this.renderer.toneMappingExposure = Math.max(.5, Math.min(2, value)); }
+  setWireOpacity(value: number): void {
+    this.wireOpacity = Math.max(0, Math.min(1, value));
+    if (this.wireObject) (this.wireObject.material as THREE.MeshBasicMaterial).opacity = this.wireOpacity;
   }
 
   setTurntable(speed: number): void { this.turntable = speed; }
